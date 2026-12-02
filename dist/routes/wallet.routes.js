@@ -8,4 +8,5 @@ router.post(['/api/wallet/create-order', '/api/wallet/create-order/', '/wallet/c
 router.post(['/api/wallet/verify-payment', '/api/wallet/verify-payment/', '/wallet/verify-payment', '/wallet/verify-payment/'], auth_middleware_1.requireAuth, (req, res) => wallet_controller_1.walletController.verifyPayment(req, res));
 router.post(['/api/wallet/payout', '/api/wallet/payout/', '/wallet/payout', '/wallet/payout/'], auth_middleware_1.requireAuth, (req, res) => wallet_controller_1.walletController.requestPayout(req, res));
 router.post(['/api/wallet/transfer', '/api/wallet/transfer/', '/wallet/transfer', '/wallet/transfer/'], auth_middleware_1.requireAuth, (req, res) => wallet_controller_1.walletController.transferCoins(req, res));
+router.post(['/api/wallet/send-gift', '/api/wallet/send-gift/', '/wallet/send-gift', '/wallet/send-gift/'], auth_middleware_1.requireAuth, (req, res) => wallet_controller_1.walletController.sendGift(req, res));
 exports.default = router;

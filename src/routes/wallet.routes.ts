@@ -16,5 +16,8 @@ router.post(['/api/wallet/payout', '/api/wallet/payout/', '/wallet/payout', '/wa
 router.post(['/api/wallet/transfer', '/api/wallet/transfer/', '/wallet/transfer', '/wallet/transfer/'], requireAuth, (req, res) =>
   walletController.transferCoins(req, res)
 );
+router.post(['/api/wallet/send-gift', '/api/wallet/send-gift/', '/wallet/send-gift', '/wallet/send-gift/'], requireAuth, (req, res) =>
+  walletController.sendGift(req, res)
+);
 
 export default router;

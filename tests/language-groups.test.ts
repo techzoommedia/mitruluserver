@@ -1,0 +1,209 @@
+import test, { describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { GroupMessageService } from '../src/services/group-message.service';
+import { INDIAN_LANGUAGE_GROUPS, INDIAN_LANGUAGE_GROUP_ORDER } from '../src/data/indianLanguageGroups';
+import { ChatGroupModel } from '../src/models/chat-group.model';
+import { UserModel } from '../src/models/user.model';
+import { groupMessageRepository } from '../src/repositories/group-message.repository';
+
+const EXPECTED_23_IDS = [
+  'telugu',
+  'english',
+  'hindi',
+  'tamil',
+  'kannada',
+  'malayalam',
+  'marathi',
+  'bengali',
+  'gujarati',
+  'punjabi',
+  'odia',
+  'urdu',
+  'assamese',
+  'konkani',
+  'kashmiri',
+  'maithili',
+  'manipuri',
+  'nepali',
+  'sanskrit',
+  'sindhi',
+  'bodo',
+  'dogri',
+  'santali',
+];
+
+describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Ordering', () => {
+  test('1. Catalog contains all 22 Official Scheduled Indian Languages + English with dedicated WebP logos', () => {
+    assert.equal(INDIAN_LANGUAGE_GROUPS.length, 23);
+    assert.deepEqual(
+      INDIAN_LANGUAGE_GROUPS.map((g) => g.id),
+      EXPECTED_23_IDS
+    );
+    assert.equal(INDIAN_LANGUAGE_GROUPS[0].id, 'telugu');
+    assert.equal(INDIAN_LANGUAGE_GROUPS[0].name, 'Telugu');
+    assert.equal(INDIAN_LANGUAGE_GROUPS[0].teluguName, 'మన తెలుగు');
+    assert.equal(INDIAN_LANGUAGE_GROUPS[1].id, 'english');
+    assert.equal(INDIAN_LANGUAGE_GROUPS[1].name, 'English');
+    assert.equal(INDIAN_LANGUAGE_GROUPS[1].teluguName, 'Global');
+
+    for (const group of INDIAN_LANGUAGE_GROUPS) {
+      assert.equal(group.isPublic, true);
+      assert.equal(group.isHold, false);
+      assert.equal(group.avatar, `/groups/${group.id}.webp`);
+      assert.ok(group.name.trim().length > 0);
+      assert.ok(group.teluguName.trim().length > 0);
+      assert.ok(group.description.trim().length > 0);
+      assert.equal(INDIAN_LANGUAGE_GROUP_ORDER.has(group.id), true);
+    }
+  });
+
+  test('2. ensureDefaultGroupSeeded inserts missing groups, upgrades legacy logo paths, and preserves custom avatars', async () => {
+    const origFind = ChatGroupModel.find.bind(ChatGroupModel);
+    const origInsertMany = ChatGroupModel.insertMany.bind(ChatGroupModel);
+    const origBulkWrite = ChatGroupModel.bulkWrite.bind(ChatGroupModel);
+
+    let findCalls = 0;
+    const insertedBatches: any[][] = [];
+    const bulkOpsList: any[][] = [];
+    const dbDocs: any[] = [
+      { ...INDIAN_LANGUAGE_GROUPS[0], avatar: '/mitrulu-logo.webp' },
+      { ...INDIAN_LANGUAGE_GROUPS[2], avatar: 'https://cdn.example.com/custom-hindi.png' },
+    ];
+
+    (ChatGroupModel as any).find = (filter: any) => {
+      findCalls += 1;
+      const docs = filter?.id?.$in
+        ? dbDocs.filter((d) => filter.id.$in.includes(d.id))
+        : [...dbDocs];
+      return {
+        select: () => ({
+          lean: async () => docs,
+        }),
+        sort: () => ({
+          lean: async () => docs,
+        }),
+        lean: async () => docs,
+      };
+    };
+
+    (ChatGroupModel as any).insertMany = async (docs: any[]) => {
+      insertedBatches.push(docs);
+      dbDocs.push(...docs);
+      return docs;
+    };
+
+    (ChatGroupModel as any).bulkWrite = async (ops: any[]) => {
+      bulkOpsList.push(ops);
+      for (const op of ops) {
+        const doc = dbDocs.find((d) => d.id === op.updateOne.filter.id);
+        if (doc) doc.avatar = op.updateOne.update.$set.avatar;
+      }
+      return { modifiedCount: ops.length };
+    };
+
+    try {
+      const svc = new GroupMessageService();
+      await svc.ensureDefaultGroupSeeded();
+
+      assert.equal(findCalls, 1);
+      assert.equal(insertedBatches.length, 1);
+      assert.equal(insertedBatches[0].length, 21);
+      assert.equal(
+        insertedBatches[0].some((d) => d.id === 'english'),
+        true,
+        'Missing english group should be inserted automatically'
+      );
+      assert.equal(dbDocs.length, 23);
+
+      // Only the legacy /mitrulu-logo.webp doc ('telugu') is upgraded; custom Hindi avatar is preserved
+      assert.equal(bulkOpsList.length, 1);
+      assert.equal(bulkOpsList[0].length, 1);
+      assert.equal(bulkOpsList[0][0].updateOne.filter.id, 'telugu');
+      assert.equal(bulkOpsList[0][0].updateOne.update.$set.avatar, '/groups/telugu.webp');
+      assert.equal(
+        dbDocs.find((d) => d.id === 'hindi')?.avatar,
+        'https://cdn.example.com/custom-hindi.png'
+      );
+
+      // Second call uses in-memory cached completion flag without re-querying DB
+      await svc.ensureDefaultGroupSeeded();
+      assert.equal(findCalls, 1);
+    } finally {
+      (ChatGroupModel as any).find = origFind;
+      (ChatGroupModel as any).insertMany = origInsertMany;
+      (ChatGroupModel as any).bulkWrite = origBulkWrite;
+    }
+  });
+
+  test('3. getGroups returns Telugu, English, remaining 21 Indian languages, then custom admin groups', async () => {
+    const origFind = ChatGroupModel.find.bind(ChatGroupModel);
+    const origInsertMany = ChatGroupModel.insertMany.bind(ChatGroupModel);
+    const origBulkWrite = ChatGroupModel.bulkWrite.bind(ChatGroupModel);
+    const origCountDocuments = UserModel.countDocuments.bind(UserModel);
+    const origGetLatestMessage = groupMessageRepository.getLatestMessage.bind(groupMessageRepository);
+
+    const customGroup = {
+      id: 'cinema_club',
+      name: 'Cinema Club',
+      teluguName: 'సినిమా క్లబ్',
+      description: 'Custom admin community',
+      avatar: '/mitrulu-logo.webp',
+      isPublic: true,
+      category: 'Community',
+      customMemberCount: 12,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    };
+
+    // Intentionally shuffled DB order
+    const shuffledDocs = [
+      customGroup,
+      ...INDIAN_LANGUAGE_GROUPS.slice().reverse().map((g, idx) => ({
+        ...g,
+        customMemberCount: idx + 5,
+        createdAt: new Date(2025, 0, idx + 1),
+      })),
+    ];
+
+    (ChatGroupModel as any).find = (filter: any) => {
+      const docs = filter?.id?.$in
+        ? shuffledDocs.filter((d) => filter.id.$in.includes(d.id))
+        : [...shuffledDocs];
+      return {
+        select: () => ({
+          lean: async () => docs,
+        }),
+        sort: () => ({
+          lean: async () => docs,
+        }),
+        lean: async () => docs,
+      };
+    };
+    (ChatGroupModel as any).insertMany = async () => [];
+    (ChatGroupModel as any).bulkWrite = async () => ({ modifiedCount: 0 });
+    (UserModel as any).countDocuments = async () => 100;
+    (groupMessageRepository as any).getLatestMessage = async () => null;
+
+    try {
+      const svc = new GroupMessageService();
+      const result = await svc.getGroups();
+
+      assert.equal(result.length, 24);
+      assert.deepEqual(
+        result.slice(0, 23).map((g) => g.id),
+        EXPECTED_23_IDS
+      );
+      assert.equal(result[23].id, 'cinema_club');
+      assert.equal(result[0].name, 'Telugu');
+      assert.equal(result[0].teluguName, 'మన తెలుగు');
+      assert.equal(result[0].avatar, '/groups/telugu.webp');
+      assert.equal(result[1].id, 'english');
+      assert.equal(result[1].avatar, '/groups/english.webp');
+    } finally {
+      (ChatGroupModel as any).find = origFind;
+      (ChatGroupModel as any).insertMany = origInsertMany;
+      (ChatGroupModel as any).bulkWrite = origBulkWrite;
+      (UserModel as any).countDocuments = origCountDocuments;
+      (groupMessageRepository as any).getLatestMessage = origGetLatestMessage;
+    }
+  });
+});

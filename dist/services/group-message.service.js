@@ -7,30 +7,62 @@ const socket_manager_1 = require("../sockets/socket.manager");
 const message_service_1 = require("./message.service");
 const user_model_1 = require("../models/user.model");
 const chat_group_model_1 = require("../models/chat-group.model");
+const indianLanguageGroups_1 = require("../data/indianLanguageGroups");
 class GroupMessageService {
+    seedingPromise = null;
+    hasSeededDefaultGroups = false;
     /**
-     * Seed default Telugu community group if not already in database
+     * Seed all 23 default community public groups (22 Official Scheduled Indian Languages + English)
+     * and upgrade legacy /mitrulu-logo.webp avatars to dedicated /groups/<id>.webp emblems cleanly.
      */
     async ensureDefaultGroupSeeded() {
-        try {
-            const existing = await chat_group_model_1.ChatGroupModel.findOne({ id: 'telugu' }).lean();
-            if (!existing) {
-                await chat_group_model_1.ChatGroupModel.create({
-                    id: 'telugu',
-                    name: 'Telugu',
-                    teluguName: 'మన తెలుగు',
-                    description: 'మన తెలుగు ప్రజల పబ్లిక్ గ్రూప్ • ఇక్కడ అందరూ కలిసి సరదాగా చాట్ చేసుకోవచ్చు',
-                    avatar: '/mitrulu-logo.webp',
-                    category: 'Community',
-                    isPublic: true,
-                    isHold: false,
-                    rules: 'గౌరవంగా మాట్లాడండి, స్పామ్ చేయకండి (Be respectful, no spam)',
-                });
+        if (this.hasSeededDefaultGroups)
+            return;
+        if (this.seedingPromise)
+            return this.seedingPromise;
+        this.seedingPromise = (async () => {
+            try {
+                const seedIds = indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.map((g) => g.id);
+                const existingDocs = await chat_group_model_1.ChatGroupModel.find({ id: { $in: seedIds } })
+                    .select('id avatar')
+                    .lean();
+                const existingSet = new Set(existingDocs.map((d) => String(d.id).toLowerCase()));
+                const missing = indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.filter((g) => !existingSet.has(g.id));
+                if (missing.length > 0) {
+                    await chat_group_model_1.ChatGroupModel.insertMany(missing, { ordered: false }).catch((err) => {
+                        if (err?.code !== 11000 && !err?.writeErrors) {
+                            throw err;
+                        }
+                    });
+                }
+                const defaultAvatarById = new Map(indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.map((g) => [g.id, g.avatar]));
+                const avatarUpgrades = existingDocs
+                    .filter((d) => !d.avatar || d.avatar === '/mitrulu-logo.webp')
+                    .map((d) => {
+                    const targetAvatar = defaultAvatarById.get(String(d.id).toLowerCase());
+                    if (!targetAvatar)
+                        return null;
+                    return {
+                        updateOne: {
+                            filter: { id: d.id },
+                            update: { $set: { avatar: targetAvatar } },
+                        },
+                    };
+                })
+                    .filter(Boolean);
+                if (avatarUpgrades.length > 0 && typeof chat_group_model_1.ChatGroupModel.bulkWrite === 'function') {
+                    await chat_group_model_1.ChatGroupModel.bulkWrite(avatarUpgrades, { ordered: false }).catch(() => { });
+                }
+                this.hasSeededDefaultGroups = true;
             }
-        }
-        catch (err) {
-            console.warn('[GroupMessageService] Error seeding default group:', err);
-        }
+            catch (err) {
+                console.warn('[GroupMessageService] Error seeding default language groups:', err);
+            }
+            finally {
+                this.seedingPromise = null;
+            }
+        })();
+        return this.seedingPromise;
     }
     /**
      * List all available groups with real-time last message and accurate member counts
@@ -38,6 +70,17 @@ class GroupMessageService {
     async getGroups() {
         await this.ensureDefaultGroupSeeded();
         const dbGroups = await chat_group_model_1.ChatGroupModel.find({}).sort({ createdAt: 1 }).lean();
+        dbGroups.sort((a, b) => {
+            const idxA = indianLanguageGroups_1.INDIAN_LANGUAGE_GROUP_ORDER.get(String(a.id).toLowerCase());
+            const idxB = indianLanguageGroups_1.INDIAN_LANGUAGE_GROUP_ORDER.get(String(b.id).toLowerCase());
+            if (idxA !== undefined && idxB !== undefined)
+                return idxA - idxB;
+            if (idxA !== undefined)
+                return -1;
+            if (idxB !== undefined)
+                return 1;
+            return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+        });
         const totalUsers = await user_model_1.UserModel.countDocuments().catch(() => 0);
         const groups = await Promise.all(dbGroups.map(async (grp) => {
             const latestMsg = await group_message_repository_1.groupMessageRepository.getLatestMessage(grp.id);
@@ -49,12 +92,16 @@ class GroupMessageService {
                 const uniqueSenders = await group_message_model_1.GroupMessageModel.distinct('senderId', { groupId: grp.id });
                 memberCount = Math.max(uniqueSenders.length, grp.customMemberCount || 1);
             }
+            const seededDefault = indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.find((g) => g.id === String(grp.id).toLowerCase());
+            const resolvedAvatar = grp.avatar && grp.avatar !== '/mitrulu-logo.webp'
+                ? grp.avatar
+                : seededDefault?.avatar || grp.avatar || '/mitrulu-logo.webp';
             return {
                 id: grp.id,
                 name: grp.name,
                 teluguName: grp.teluguName,
                 description: grp.description,
-                avatar: grp.avatar || '/mitrulu-logo.webp',
+                avatar: resolvedAvatar,
                 isPublic: grp.isPublic,
                 category: grp.category,
                 isHold: Boolean(grp.isHold),

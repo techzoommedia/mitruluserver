@@ -6,6 +6,7 @@ import { groupMessageService } from '../src/services/group-message.service';
 import { groupMessageRepository } from '../src/repositories/group-message.repository';
 import { UserModel } from '../src/models/user.model';
 import { ChatGroupModel } from '../src/models/chat-group.model';
+import { walletController } from '../src/controllers/wallet.controller';
 
 describe('Message & Group Coin/Gift Metadata Persistence', () => {
   test('Direct message service saves and returns coin_transfer and custom_gift metadata', async () => {
@@ -113,6 +114,106 @@ describe('Message & Group Coin/Gift Metadata Persistence', () => {
       (ChatGroupModel as any).findOne = origFindOneGroup;
       (groupMessageRepository as any).findMessageById = origFindById;
       (groupMessageRepository as any).createMessage = origCreate;
+    }
+  });
+
+  test('Wallet sendGift checks catalog cost, rejects insufficient coins, and deducts/credits atomically', async () => {
+    const origFindById = UserModel.findById.bind(UserModel);
+    const origFindOne = UserModel.findOne.bind(UserModel);
+    const origFindOneAndUpdate = UserModel.findOneAndUpdate.bind(UserModel);
+
+    const balances: Record<string, any> = {
+      sender_1: { _id: 'sender_1', name: 'Sender', handle: 'sender', coins: 60, earnedCoins: 0 },
+      peer_1: { _id: 'peer_1', name: 'Peer', handle: 'peer', coins: 10, earnedCoins: 10 },
+    };
+
+    (UserModel as any).findById = (id: string) => ({
+      select: () => ({
+        lean: async () => balances[String(id)] || null,
+      }),
+    });
+    (UserModel as any).findOne = (query: any) => {
+      const or = query?.$or || [];
+      for (const cond of or) {
+        for (const u of Object.values(balances)) {
+          if (cond.handle && u.handle === cond.handle) return u;
+          if (cond.mitraId && u.handle === cond.mitraId) return u;
+        }
+      }
+      return null;
+    };
+    (UserModel as any).findOneAndUpdate = async (filter: any, update: any) => {
+      const target = balances[String(filter._id)];
+      if (!target) return null;
+      const minRequired = filter?.coins?.$gte;
+      if (typeof minRequired === 'number' && target.coins < minRequired) {
+        return null;
+      }
+      if (typeof update?.$inc?.coins === 'number') {
+        target.coins += update.$inc.coins;
+      }
+      if (typeof update?.$inc?.earnedCoins === 'number') {
+        target.earnedCoins += update.$inc.earnedCoins;
+      }
+      return target;
+    };
+
+    const mockRes = () => {
+      const out: { statusCode: number; body: any } = { statusCode: 200, body: null };
+      return {
+        out,
+        res: {
+          status(code: number) {
+            out.statusCode = code;
+            return this;
+          },
+          json(payload: any) {
+            out.body = payload;
+          },
+        } as any,
+      };
+    };
+
+    try {
+      // 1. kasula_peru costs 100 coins -> sender has 60 -> 400 insufficientCoins
+      const r1 = mockRes();
+      await walletController.sendGift(
+        { userId: 'sender_1', body: { giftId: 'kasula_peru', costCoins: 1, recipientId: 'peer' } } as any,
+        r1.res
+      );
+      assert.equal(r1.out.statusCode, 400);
+      assert.equal(r1.out.body.insufficientCoins, true);
+      assert.equal(r1.out.body.requiredCoins, 100);
+      assert.equal(r1.out.body.currentCoins, 60);
+      assert.equal(balances.sender_1.coins, 60);
+
+      // 2. telugu_heart costs 25 coins -> deducts 25 from sender and credits 25 to peer
+      const r2 = mockRes();
+      await walletController.sendGift(
+        { userId: 'sender_1', body: { giftId: 'telugu_heart', recipientId: 'peer' } } as any,
+        r2.res
+      );
+      assert.equal(r2.out.statusCode, 200);
+      assert.equal(r2.out.body.success, true);
+      assert.equal(r2.out.body.costCoins, 25);
+      assert.equal(r2.out.body.senderCoins, 35);
+      assert.equal(balances.sender_1.coins, 35);
+      assert.equal(balances.peer_1.coins, 35);
+
+      // 3. irani_chai in group -> deducts 20 from sender (leaving 15)
+      const r3 = mockRes();
+      await walletController.sendGift(
+        { userId: 'sender_1', body: { giftId: 'irani_chai', groupId: 'telugu' } } as any,
+        r3.res
+      );
+      assert.equal(r3.out.statusCode, 200);
+      assert.equal(r3.out.body.costCoins, 20);
+      assert.equal(r3.out.body.senderCoins, 15);
+      assert.equal(balances.sender_1.coins, 15);
+    } finally {
+      (UserModel as any).findById = origFindById;
+      (UserModel as any).findOne = origFindOne;
+      (UserModel as any).findOneAndUpdate = origFindOneAndUpdate;
     }
   });
 });

@@ -357,6 +357,181 @@ export class WalletController {
       res.status(500).json({ error: err.message || 'Coin transfer processing failed' });
     }
   }
+
+  /**
+   * Spend / Gift coins when sending an animated Telugu gift sticker
+   */
+  async sendGift(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const currentUserId = req.userId;
+      if (!currentUserId) {
+        res.status(401).json({ error: 'లాగిన్ అవ్వండి (Authentication required)' });
+        return;
+      }
+
+      const GIFT_CATALOG_COSTS: Record<string, { coins: number; name: string; teluguName: string }> = {
+        telugu_heart: { coins: 25, name: 'Telugu Premalu Heart', teluguName: 'తెలుగు ప్రేమ హృదయం' },
+        subha_diya: { coins: 50, name: 'Subhakankshalu Diya', teluguName: 'శుభాకాంక్షల దివ్య దీపం' },
+        kasula_peru: { coins: 100, name: 'Auspicious Gold Kasulu', teluguName: 'బంగారు కాసుల వర్షం' },
+        irani_chai: { coins: 20, name: 'Hyderabad Irani Chai', teluguName: 'ఇరానీ చాయ్ & బిస్కెట్' },
+        mallepula_dhanda: { coins: 35, name: 'Fresh Jasmine Garland', teluguName: 'మల్లెపూల మాల' },
+        nemali_pincham: { coins: 40, name: 'Krishna Peacock Feather', teluguName: 'నెమలి పించం' },
+        sankranti_kite: { coins: 30, name: 'Sankranti Festive Kite', teluguName: 'సంక్రాంతి గాలిపటం' },
+        telugu_namaskaram: { coins: 15, name: 'Golden Namaskaram', teluguName: 'హృదయపూర్వక నమస్కారం' },
+      };
+
+      const { giftId, recipientId, groupId, costCoins, giftName } = req.body || {};
+      const cleanGiftId = String(giftId || '').trim();
+      const catalogEntry = GIFT_CATALOG_COSTS[cleanGiftId];
+      const parsedCost = catalogEntry ? catalogEntry.coins : Math.floor(Number(costCoins));
+
+      if (!Number.isInteger(parsedCost) || parsedCost <= 0 || parsedCost > 50000) {
+        res.status(400).json({
+          error: 'సరైన కానుక నాణేల విలువ అవసరం (Valid gift coin cost is required)',
+        });
+        return;
+      }
+
+      const displayGiftName = catalogEntry?.name || String(giftName || 'Telugu Gift').trim() || 'Telugu Gift';
+      const displayGiftTe = catalogEntry?.teluguName || displayGiftName;
+
+      const cleanRecipientId = String(recipientId || '').trim();
+      let recipient: any = null;
+      if (cleanRecipientId && !groupId) {
+        if (mongoose.Types.ObjectId.isValid(cleanRecipientId)) {
+          recipient = await UserModel.findById(cleanRecipientId);
+        }
+        if (!recipient) {
+          recipient = await UserModel.findOne({
+            $or: [
+              { handle: cleanRecipientId.replace(/^@/, '') },
+              { mitraId: cleanRecipientId.replace(/^@/, '') },
+            ],
+          });
+        }
+      }
+
+      const senderOidStr = String(currentUserId);
+      const recipientOidStr = recipient ? recipient._id.toString() : '';
+
+      if (recipient && recipientOidStr === senderOidStr) {
+        recipient = null;
+      }
+
+      const senderTransaction = {
+        type: 'debit',
+        action: recipient ? 'gift_sent' : 'gift_sent_group',
+        amount: parsedCost,
+        ...(recipient
+          ? {
+              recipientId: recipientOidStr,
+              recipientName: recipient.name,
+              recipientHandle: recipient.mitraId || recipient.handle || 'mitrudu',
+              description: `Sent gift "${displayGiftName}" (${parsedCost} coins) to ${recipient.name}`,
+              teluguDescription: `${recipient.teluguName || recipient.name} కి "${displayGiftTe}" కానుక పంపారు (${parsedCost} నాణేలు)`,
+            }
+          : {
+              description: `Shared gift "${displayGiftName}" (${parsedCost} coins) in group chat`,
+              teluguDescription: `గ్రూప్‌లో "${displayGiftTe}" కానుక పంపారు (${parsedCost} నాణేలు)`,
+            }),
+        createdAt: new Date(),
+      };
+
+      const updatedSender = await UserModel.findOneAndUpdate(
+        { _id: currentUserId, coins: { $gte: parsedCost } },
+        {
+          $inc: { coins: -parsedCost },
+          $push: { coinHistory: senderTransaction },
+        },
+        { new: true }
+      );
+
+      if (!updatedSender) {
+        const currentUserDoc = await UserModel.findById(currentUserId).select('coins').lean();
+        const availableCoins = Number(currentUserDoc?.coins) || 0;
+        res.status(400).json({
+          error: `ఈ కానుక పంపడానికి ${parsedCost} నాణేలు అవసరం. మీ వద్ద ${availableCoins} నాణేలు ఉన్నాయి (Need ${parsedCost} coins, you have ${availableCoins}).`,
+          insufficientCoins: true,
+          requiredCoins: parsedCost,
+          currentCoins: availableCoins,
+        });
+        return;
+      }
+
+      let updatedRecipient: any = null;
+      if (recipient) {
+        try {
+          updatedRecipient = await UserModel.findOneAndUpdate(
+            { _id: recipient._id },
+            {
+              $inc: { coins: parsedCost, earnedCoins: parsedCost },
+              $push: {
+                coinHistory: {
+                  type: 'credit',
+                  action: 'gift_received',
+                  amount: parsedCost,
+                  senderId: senderOidStr,
+                  senderName: updatedSender.name,
+                  senderHandle: updatedSender.mitraId || updatedSender.handle || 'mitrudu',
+                  description: `Received "${displayGiftName}" gift (${parsedCost} coins) from ${updatedSender.name}`,
+                  teluguDescription: `${updatedSender.teluguName || updatedSender.name} నుండి "${displayGiftTe}" కానుక అందింది (${parsedCost} నాణేలు)`,
+                  createdAt: new Date(),
+                },
+              },
+            },
+            { new: true }
+          );
+        } catch (creditErr) {
+          await UserModel.findOneAndUpdate(
+            { _id: currentUserId },
+            {
+              $inc: { coins: parsedCost },
+              $push: {
+                coinHistory: {
+                  type: 'credit',
+                  action: 'gift_rollback',
+                  amount: parsedCost,
+                  description: `Refunded ${parsedCost} coins after gift failure`,
+                  teluguDescription: `కానుక పంపడంలో లోపం వల్ల ${parsedCost} నాణేలు వాపసు చేయబడ్డాయి`,
+                  createdAt: new Date(),
+                },
+              },
+            }
+          );
+          res.status(500).json({ error: 'Failed to credit recipient for gift, coins refunded' });
+          return;
+        }
+      }
+
+      try {
+        socketManager.emitToUser(senderOidStr, 'coins:updated', { coins: updatedSender.coins });
+        if (recipient && updatedRecipient) {
+          socketManager.emitToUser(recipientOidStr, 'coins:updated', { coins: updatedRecipient.coins });
+          socketManager.emitToUser(recipientOidStr, 'coins:received', {
+            senderId: senderOidStr,
+            senderName: updatedSender.name,
+            senderAvatar: updatedSender.avatar,
+            amount: parsedCost,
+            newBalance: updatedRecipient.coins,
+            note: displayGiftName,
+          });
+        }
+      } catch (wsErr) {
+        console.warn('[Wallet] Non-fatal WS emit warning on sendGift:', wsErr);
+      }
+
+      res.json({
+        success: true,
+        giftId: cleanGiftId || undefined,
+        costCoins: parsedCost,
+        senderCoins: updatedSender.coins,
+        recipientCoins: updatedRecipient?.coins,
+      });
+    } catch (err: any) {
+      console.error('[Wallet] sendGift error:', err);
+      res.status(500).json({ error: err.message || 'Gift coin processing failed' });
+    }
+  }
 }
 
 export const walletController = new WalletController();

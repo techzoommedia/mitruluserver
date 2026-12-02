@@ -4,6 +4,10 @@ import { socketManager } from '../sockets/socket.manager';
 import { messageService } from './message.service';
 import { UserModel } from '../models/user.model';
 import { ChatGroupModel, IChatGroup } from '../models/chat-group.model';
+import {
+  INDIAN_LANGUAGE_GROUPS,
+  INDIAN_LANGUAGE_GROUP_ORDER,
+} from '../data/indianLanguageGroups';
 
 export interface GroupItem {
   id: string;
@@ -46,28 +50,61 @@ export interface SendGroupMessageDTO {
 }
 
 export class GroupMessageService {
+  private seedingPromise: Promise<void> | null = null;
+  private hasSeededDefaultGroups = false;
+
   /**
-   * Seed default Telugu community group if not already in database
+   * Seed all 23 default community public groups (22 Official Scheduled Indian Languages + English)
+   * and upgrade legacy /mitrulu-logo.webp avatars to dedicated /groups/<id>.webp emblems cleanly.
    */
   async ensureDefaultGroupSeeded(): Promise<void> {
-    try {
-      const existing = await ChatGroupModel.findOne({ id: 'telugu' }).lean();
-      if (!existing) {
-        await ChatGroupModel.create({
-          id: 'telugu',
-          name: 'Telugu',
-          teluguName: 'మన తెలుగు',
-          description: 'మన తెలుగు ప్రజల పబ్లిక్ గ్రూప్ • ఇక్కడ అందరూ కలిసి సరదాగా చాట్ చేసుకోవచ్చు',
-          avatar: '/mitrulu-logo.webp',
-          category: 'Community',
-          isPublic: true,
-          isHold: false,
-          rules: 'గౌరవంగా మాట్లాడండి, స్పామ్ చేయకండి (Be respectful, no spam)',
-        });
+    if (this.hasSeededDefaultGroups) return;
+    if (this.seedingPromise) return this.seedingPromise;
+
+    this.seedingPromise = (async () => {
+      try {
+        const seedIds = INDIAN_LANGUAGE_GROUPS.map((g) => g.id);
+        const existingDocs = await ChatGroupModel.find({ id: { $in: seedIds } })
+          .select('id avatar')
+          .lean();
+        const existingSet = new Set(existingDocs.map((d: any) => String(d.id).toLowerCase()));
+        const missing = INDIAN_LANGUAGE_GROUPS.filter((g) => !existingSet.has(g.id));
+
+        if (missing.length > 0) {
+          await ChatGroupModel.insertMany(missing, { ordered: false }).catch((err: any) => {
+            if (err?.code !== 11000 && !err?.writeErrors) {
+              throw err;
+            }
+          });
+        }
+
+        const defaultAvatarById = new Map(INDIAN_LANGUAGE_GROUPS.map((g) => [g.id, g.avatar]));
+        const avatarUpgrades = existingDocs
+          .filter((d: any) => !d.avatar || d.avatar === '/mitrulu-logo.webp')
+          .map((d: any) => {
+            const targetAvatar = defaultAvatarById.get(String(d.id).toLowerCase());
+            if (!targetAvatar) return null;
+            return {
+              updateOne: {
+                filter: { id: d.id },
+                update: { $set: { avatar: targetAvatar } },
+              },
+            };
+          })
+          .filter(Boolean);
+
+        if (avatarUpgrades.length > 0 && typeof ChatGroupModel.bulkWrite === 'function') {
+          await ChatGroupModel.bulkWrite(avatarUpgrades as any, { ordered: false }).catch(() => {});
+        }
+        this.hasSeededDefaultGroups = true;
+      } catch (err) {
+        console.warn('[GroupMessageService] Error seeding default language groups:', err);
+      } finally {
+        this.seedingPromise = null;
       }
-    } catch (err) {
-      console.warn('[GroupMessageService] Error seeding default group:', err);
-    }
+    })();
+
+    return this.seedingPromise;
   }
 
   /**
@@ -77,6 +114,14 @@ export class GroupMessageService {
     await this.ensureDefaultGroupSeeded();
 
     const dbGroups = await ChatGroupModel.find({}).sort({ createdAt: 1 }).lean();
+    dbGroups.sort((a: any, b: any) => {
+      const idxA = INDIAN_LANGUAGE_GROUP_ORDER.get(String(a.id).toLowerCase());
+      const idxB = INDIAN_LANGUAGE_GROUP_ORDER.get(String(b.id).toLowerCase());
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+      return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+    });
     const totalUsers = await UserModel.countDocuments().catch(() => 0);
 
     const groups: GroupItem[] = await Promise.all(
@@ -90,12 +135,18 @@ export class GroupMessageService {
           memberCount = Math.max(uniqueSenders.length, grp.customMemberCount || 1);
         }
 
+        const seededDefault = INDIAN_LANGUAGE_GROUPS.find((g) => g.id === String(grp.id).toLowerCase());
+        const resolvedAvatar =
+          grp.avatar && grp.avatar !== '/mitrulu-logo.webp'
+            ? grp.avatar
+            : seededDefault?.avatar || grp.avatar || '/mitrulu-logo.webp';
+
         return {
           id: grp.id,
           name: grp.name,
           teluguName: grp.teluguName,
           description: grp.description,
-          avatar: grp.avatar || '/mitrulu-logo.webp',
+          avatar: resolvedAvatar,
           isPublic: grp.isPublic,
           category: grp.category,
           isHold: Boolean(grp.isHold),
