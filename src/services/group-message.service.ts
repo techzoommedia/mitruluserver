@@ -4,6 +4,7 @@ import { socketManager } from '../sockets/socket.manager';
 import { messageService } from './message.service';
 import { UserModel } from '../models/user.model';
 import { ChatGroupModel, IChatGroup } from '../models/chat-group.model';
+import { isDatabaseConnected } from '../config/database';
 import {
   INDIAN_LANGUAGE_GROUPS,
   INDIAN_LANGUAGE_GROUP_ORDER,
@@ -53,12 +54,14 @@ export class GroupMessageService {
   private seedingPromise: Promise<void> | null = null;
   private hasSeededDefaultGroups = false;
 
+  constructor(private readonly dbCheck: () => boolean = isDatabaseConnected) {}
+
   /**
    * Seed all 23 default community public groups (22 Official Scheduled Indian Languages + English)
    * and upgrade legacy /mitrulu-logo.webp avatars to dedicated /groups/<id>.webp emblems cleanly.
    */
   async ensureDefaultGroupSeeded(): Promise<void> {
-    if (this.hasSeededDefaultGroups) return;
+    if (!this.dbCheck() || this.hasSeededDefaultGroups) return;
     if (this.seedingPromise) return this.seedingPromise;
 
     this.seedingPromise = (async () => {
@@ -111,6 +114,13 @@ export class GroupMessageService {
    * List all available groups with real-time last message and accurate member counts
    */
   async getGroups(): Promise<GroupItem[]> {
+    if (!this.dbCheck()) {
+      return INDIAN_LANGUAGE_GROUPS.map((g) => ({
+        ...g,
+        memberCount: 24,
+      }));
+    }
+
     await this.ensureDefaultGroupSeeded();
 
     const dbGroups = await ChatGroupModel.find({}).sort({ createdAt: 1 }).lean();
@@ -435,6 +445,16 @@ export class GroupMessageService {
    * Admin: List all groups with detailed analytics
    */
   async getAllGroupsAdmin(): Promise<any[]> {
+    if (!this.dbCheck()) {
+      return INDIAN_LANGUAGE_GROUPS.map((g) => ({
+        ...g,
+        memberCount: 24,
+        totalMessages: 0,
+        uniqueParticipantsCount: 0,
+        adminUsers: [],
+      }));
+    }
+
     await this.ensureDefaultGroupSeeded();
     const dbGroups = await ChatGroupModel.find({}).sort({ createdAt: -1 }).lean();
     const totalUsers = await UserModel.countDocuments().catch(() => 0);
@@ -691,10 +711,21 @@ export class GroupMessageService {
     hasMore: boolean;
   }> {
     const slug = (groupId || 'telugu').toLowerCase().trim();
-    await this.ensureDefaultGroupSeeded();
-
     const page = Math.max(1, parseInt(String(options.page || 1), 10));
     const limit = Math.min(Math.max(1, parseInt(String(options.limit || 20), 10)), 60);
+
+    if (!this.dbCheck()) {
+      return {
+        members: [],
+        totalMembers: 0,
+        page,
+        limit,
+        hasMore: false,
+      };
+    }
+
+    await this.ensureDefaultGroupSeeded();
+
     const skip = (page - 1) * limit;
 
     const filter: any = { moderationStatus: { $ne: 'banned' } };

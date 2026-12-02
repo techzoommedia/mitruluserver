@@ -5,11 +5,22 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.userController = exports.UserController = void 0;
 const mongoose_1 = __importDefault(require("mongoose"));
+const database_1 = require("../config/database");
 const user_model_1 = __importDefault(require("../models/user.model"));
 const post_model_1 = __importDefault(require("../models/post.model"));
 class UserController {
     async getUsers(req, res) {
         try {
+            if (!(0, database_1.isDatabaseConnected)()) {
+                res.status(503).json({
+                    success: false,
+                    code: 'DB_UNAVAILABLE',
+                    users: [],
+                    totalUsersCount: 0,
+                    error: 'Database temporarily unavailable (check MongoDB Atlas IP whitelist or MONGO_URI).',
+                });
+                return;
+            }
             const currentUserId = req.userId;
             const page = Math.max(1, parseInt(req.query.page || '1', 10));
             const rawLimit = parseInt(req.query.limit || '50', 10);
@@ -135,6 +146,14 @@ class UserController {
     }
     async getProfile(req, res) {
         try {
+            if (!(0, database_1.isDatabaseConnected)()) {
+                res.status(503).json({
+                    success: false,
+                    code: 'DB_UNAVAILABLE',
+                    error: 'Database temporarily unavailable (check MongoDB Atlas IP whitelist or MONGO_URI).',
+                });
+                return;
+            }
             const currentUserId = req.userId;
             const targetQuery = (req.query.userId || req.query.handle || currentUserId);
             if (!targetQuery) {

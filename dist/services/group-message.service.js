@@ -7,16 +7,21 @@ const socket_manager_1 = require("../sockets/socket.manager");
 const message_service_1 = require("./message.service");
 const user_model_1 = require("../models/user.model");
 const chat_group_model_1 = require("../models/chat-group.model");
+const database_1 = require("../config/database");
 const indianLanguageGroups_1 = require("../data/indianLanguageGroups");
 class GroupMessageService {
+    dbCheck;
     seedingPromise = null;
     hasSeededDefaultGroups = false;
+    constructor(dbCheck = database_1.isDatabaseConnected) {
+        this.dbCheck = dbCheck;
+    }
     /**
      * Seed all 23 default community public groups (22 Official Scheduled Indian Languages + English)
      * and upgrade legacy /mitrulu-logo.webp avatars to dedicated /groups/<id>.webp emblems cleanly.
      */
     async ensureDefaultGroupSeeded() {
-        if (this.hasSeededDefaultGroups)
+        if (!this.dbCheck() || this.hasSeededDefaultGroups)
             return;
         if (this.seedingPromise)
             return this.seedingPromise;
@@ -68,6 +73,12 @@ class GroupMessageService {
      * List all available groups with real-time last message and accurate member counts
      */
     async getGroups() {
+        if (!this.dbCheck()) {
+            return indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.map((g) => ({
+                ...g,
+                memberCount: 24,
+            }));
+        }
         await this.ensureDefaultGroupSeeded();
         const dbGroups = await chat_group_model_1.ChatGroupModel.find({}).sort({ createdAt: 1 }).lean();
         dbGroups.sort((a, b) => {
@@ -336,6 +347,15 @@ class GroupMessageService {
      * Admin: List all groups with detailed analytics
      */
     async getAllGroupsAdmin() {
+        if (!this.dbCheck()) {
+            return indianLanguageGroups_1.INDIAN_LANGUAGE_GROUPS.map((g) => ({
+                ...g,
+                memberCount: 24,
+                totalMessages: 0,
+                uniqueParticipantsCount: 0,
+                adminUsers: [],
+            }));
+        }
         await this.ensureDefaultGroupSeeded();
         const dbGroups = await chat_group_model_1.ChatGroupModel.find({}).sort({ createdAt: -1 }).lean();
         const totalUsers = await user_model_1.UserModel.countDocuments().catch(() => 0);
@@ -551,9 +571,18 @@ class GroupMessageService {
      */
     async getGroupMembers(groupId, options = {}) {
         const slug = (groupId || 'telugu').toLowerCase().trim();
-        await this.ensureDefaultGroupSeeded();
         const page = Math.max(1, parseInt(String(options.page || 1), 10));
         const limit = Math.min(Math.max(1, parseInt(String(options.limit || 20), 10)), 60);
+        if (!this.dbCheck()) {
+            return {
+                members: [],
+                totalMembers: 0,
+                page,
+                limit,
+                hasMore: false,
+            };
+        }
+        await this.ensureDefaultGroupSeeded();
         const skip = (page - 1) * limit;
         const filter = { moderationStatus: { $ne: 'banned' } };
         if (options.q && typeof options.q === 'string' && options.q.trim()) {

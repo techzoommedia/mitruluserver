@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
+import { isDatabaseConnected } from '../config/database';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import UserModel from '../models/user.model';
 import PostModel from '../models/post.model';
@@ -7,6 +8,16 @@ import PostModel from '../models/post.model';
 export class UserController {
   async getUsers(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      if (!isDatabaseConnected()) {
+        res.status(503).json({
+          success: false,
+          code: 'DB_UNAVAILABLE',
+          users: [],
+          totalUsersCount: 0,
+          error: 'Database temporarily unavailable (check MongoDB Atlas IP whitelist or MONGO_URI).',
+        });
+        return;
+      }
       const currentUserId = req.userId;
       const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
       const rawLimit = parseInt((req.query.limit as string) || '50', 10);
@@ -146,6 +157,15 @@ export class UserController {
 
   async getProfile(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      if (!isDatabaseConnected()) {
+        res.status(503).json({
+          success: false,
+          code: 'DB_UNAVAILABLE',
+          error: 'Database temporarily unavailable (check MongoDB Atlas IP whitelist or MONGO_URI).',
+        });
+        return;
+      }
+
       const currentUserId = req.userId;
       const targetQuery = (req.query.userId || req.query.handle || currentUserId) as string;
 

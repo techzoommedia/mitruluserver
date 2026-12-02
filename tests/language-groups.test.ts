@@ -102,7 +102,7 @@ describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Order
     };
 
     try {
-      const svc = new GroupMessageService();
+      const svc = new GroupMessageService(() => true);
       await svc.ensureDefaultGroupSeeded();
 
       assert.equal(findCalls, 1);
@@ -184,7 +184,7 @@ describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Order
     (groupMessageRepository as any).getLatestMessage = async () => null;
 
     try {
-      const svc = new GroupMessageService();
+      const svc = new GroupMessageService(() => true);
       const result = await svc.getGroups();
 
       assert.equal(result.length, 24);

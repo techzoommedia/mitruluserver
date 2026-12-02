@@ -48,15 +48,19 @@ describe('Message & Group Coin/Gift Metadata Persistence', () => {
         id: 'dm_gift_test_1',
         senderId: 'user_a',
         targetUserId: 'user_b',
-        text: 'Telugu Premalu Heart',
+        text: 'Happy Birthday Mama!',
         type: 'custom_gift',
         giftId: 'telugu_heart',
-        giftData: { id: 'telugu_heart', name: 'Telugu Premalu Heart' },
+        giftData: { id: 'telugu_heart', name: 'Telugu Premalu Heart', note: 'Happy Birthday Mama!' },
       });
 
       assert.equal(giftResult.type, 'custom_gift');
       assert.equal(giftResult.giftId, 'telugu_heart');
-      assert.deepEqual(giftResult.giftData, { id: 'telugu_heart', name: 'Telugu Premalu Heart' });
+      assert.deepEqual(giftResult.giftData, {
+        id: 'telugu_heart',
+        name: 'Telugu Premalu Heart',
+        note: 'Happy Birthday Mama!',
+      });
 
       const fetched = await messageService.getMessages('user_a', 'user_b', 20);
       const reloadedCoin = fetched.messages.find((m) => m.id === 'dm_coin_test_1');
