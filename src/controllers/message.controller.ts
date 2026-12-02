@@ -79,9 +79,14 @@ export class MessageController {
         audioDuration,
         timestamp,
         status,
+        type,
+        coinAmount,
+        giftId,
+        giftData,
       } = req.body;
 
-      if (!targetUserId || !text?.trim()) {
+      const isRichMessage = type === 'coin_transfer' || type === 'custom_gift';
+      if (!targetUserId || (!text?.trim() && !mediaUrl && !isRichMessage)) {
         res.status(400).json({ error: 'targetUserId and text are required' });
         return;
       }
@@ -98,12 +103,16 @@ export class MessageController {
         targetUserAvatar,
         targetUserHandle,
         targetUserTeluguName,
-        text,
+        text: text || '',
         mediaUrl,
         mediaType,
         audioDuration,
         timestamp,
         status,
+        type,
+        coinAmount,
+        giftId,
+        giftData,
       });
 
       res.json({ success: true, message });

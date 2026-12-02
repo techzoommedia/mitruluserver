@@ -6,6 +6,8 @@ import NotificationModel from '../models/notification.model';
 import { socketManager } from '../sockets/socket.manager';
 import { markPushDispatchedForMessage, sendPushToUser } from './push.service';
 
+export type ChatMessageType = 'text' | 'coin_transfer' | 'custom_gift';
+
 export interface SendMessageDTO {
   id?: string;
   senderId: string;
@@ -24,6 +26,10 @@ export interface SendMessageDTO {
   audioDuration?: number;
   timestamp?: number;
   status?: MessageStatus;
+  type?: ChatMessageType;
+  coinAmount?: number;
+  giftId?: string;
+  giftData?: any;
 }
 
 export class MessageService {
@@ -99,7 +105,34 @@ export class MessageService {
     });
   }
 
+  private resolveMessageMetadata(data: {
+    type?: string;
+    coinAmount?: any;
+    giftId?: any;
+    giftData?: any;
+  }) {
+    const hasGift = Boolean(data.giftId || data.giftData);
+    const parsedCoins = Number(data.coinAmount);
+    const hasCoins = Number.isFinite(parsedCoins) && parsedCoins > 0;
+
+    let type: ChatMessageType = 'text';
+    if (data.type === 'coin_transfer' || data.type === 'custom_gift') {
+      type = data.type;
+    } else if (hasGift) {
+      type = 'custom_gift';
+    } else if (hasCoins) {
+      type = 'coin_transfer';
+    }
+
+    const coinAmount = hasCoins ? Math.floor(parsedCoins) : 0;
+    const giftId = data.giftId ? String(data.giftId) : undefined;
+    const giftData = data.giftData || undefined;
+
+    return { type, coinAmount, giftId, giftData };
+  }
+
   private toPublicMessage(d: any) {
+    const meta = this.resolveMessageMetadata(d || {});
     return {
       id: d.id,
       senderId: d.senderId,
@@ -120,6 +153,10 @@ export class MessageService {
       status: d.status === 'delivered' || d.status === 'seen' ? d.status : 'sent',
       isEdited: Boolean(d.isEdited),
       editedAt: d.editedAt,
+      type: meta.type,
+      ...(meta.coinAmount > 0 ? { coinAmount: meta.coinAmount } : {}),
+      ...(meta.giftId ? { giftId: meta.giftId } : {}),
+      ...(meta.giftData ? { giftData: meta.giftData } : {}),
     };
   }
 
@@ -128,7 +165,17 @@ export class MessageService {
    */
   async sendMessage(data: SendMessageDTO, senderSocketId?: string): Promise<any> {
     const { senderId, targetUserId, text } = data;
-    if (!senderId || !targetUserId || !text?.trim()) {
+    const meta = this.resolveMessageMetadata(data);
+    const trimmedText = String(text || '').trim();
+    const resolvedText =
+      trimmedText ||
+      (meta.type === 'coin_transfer' && meta.coinAmount > 0
+        ? `Sent ${meta.coinAmount} Coins 🪙`
+        : meta.type === 'custom_gift'
+        ? String(meta.giftData?.name || meta.giftData?.teluguName || 'Telugu Gift 🎁')
+        : '');
+
+    if (!senderId || !targetUserId || (!resolvedText && !data.mediaUrl)) {
       throw new Error('senderId, targetUserId, and text are required');
     }
 
@@ -185,13 +232,17 @@ export class MessageService {
       targetUserAvatar: targetAvatar,
       targetUserHandle: targetHandle,
       targetUserTeluguName: targetTeluguName,
-      text: String(text).trim(),
+      text: resolvedText,
       mediaUrl: data.mediaUrl || '',
       mediaType: data.mediaType || undefined,
       audioDuration: typeof data.audioDuration === 'number' ? data.audioDuration : undefined,
       timestamp,
       status: initialStatus,
       conversationKey: convKey,
+      type: meta.type,
+      coinAmount: meta.coinAmount,
+      ...(meta.giftId ? { giftId: meta.giftId } : {}),
+      ...(meta.giftData ? { giftData: meta.giftData } : {}),
     };
 
     // 1. Guaranteed database persistence in MongoDB
@@ -246,8 +297,8 @@ export class MessageService {
         type: 'message',
         title: senderName || 'కొత్త సందేశం (New Message)',
         teluguTitle: senderTeluguName ? `${senderTeluguName} నుండి సందేశం` : `${senderName} నుండి సందేశం`,
-        body: text.length > 80 ? `${text.slice(0, 80)}...` : text,
-        teluguBody: text.length > 80 ? `${text.slice(0, 80)}...` : text,
+        body: resolvedText.length > 80 ? `${resolvedText.slice(0, 80)}...` : resolvedText,
+        teluguBody: resolvedText.length > 80 ? `${resolvedText.slice(0, 80)}...` : resolvedText,
         data: {
           messageId,
           senderId: canonicalSenderId,
@@ -282,7 +333,7 @@ export class MessageService {
           }
 
           if (!markPushDispatchedForMessage(messageId)) {
-            const shortBody = text.length > 80 ? `${text.slice(0, 77)}...` : text;
+            const shortBody = resolvedText.length > 80 ? `${resolvedText.slice(0, 77)}...` : resolvedText;
             sendPushToUser(canonicalTargetId, {
               type: 'message',
               title: `💬 ${senderName || 'Mitrudu'}`,
@@ -632,6 +683,15 @@ export class MessageService {
     const msg = await messageRepository.findMessageById(messageId);
     if (!msg) {
       throw new Error('Message not found');
+    }
+
+    if (
+      msg.type === 'coin_transfer' ||
+      msg.type === 'custom_gift' ||
+      Boolean((msg as any).coinAmount) ||
+      Boolean((msg as any).giftId)
+    ) {
+      throw new Error('Forbidden: Coin transfers and gift sharing messages cannot be edited');
     }
 
     const dbMe = await this.resolveUser(String(myId).trim());

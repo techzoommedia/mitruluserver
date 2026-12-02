@@ -109,6 +109,23 @@ class GroupMessageService {
             }
         }
         let created;
+        const hasGift = Boolean(dto.giftId || dto.giftData);
+        const parsedCoins = Number(dto.coinAmount);
+        const hasCoins = Number.isFinite(parsedCoins) && parsedCoins > 0;
+        const resolvedType = dto.type === 'coin_transfer' || dto.type === 'custom_gift'
+            ? dto.type
+            : hasGift
+                ? 'custom_gift'
+                : hasCoins
+                    ? 'coin_transfer'
+                    : 'text';
+        const resolvedCoinAmount = hasCoins ? Math.floor(parsedCoins) : 0;
+        const resolvedText = String(dto.text || '').trim() ||
+            (resolvedType === 'coin_transfer' && resolvedCoinAmount > 0
+                ? `Gifted ${resolvedCoinAmount} Coins to the community 🪙`
+                : resolvedType === 'custom_gift'
+                    ? String(dto.giftData?.name || dto.giftData?.teluguName || 'Telugu Gift 🎁')
+                    : '');
         try {
             created = await group_message_repository_1.groupMessageRepository.createMessage({
                 id: messageId,
@@ -118,10 +135,14 @@ class GroupMessageService {
                 senderAvatar: dto.senderAvatar || '',
                 senderHandle: dto.senderHandle || '',
                 senderTeluguName: dto.senderTeluguName || '',
-                text: dto.text,
+                text: resolvedText,
                 mediaUrl: dto.mediaUrl || '',
                 mediaType: dto.mediaType,
                 timestamp,
+                type: resolvedType,
+                coinAmount: resolvedCoinAmount,
+                ...(dto.giftId ? { giftId: String(dto.giftId) } : {}),
+                ...(dto.giftData ? { giftData: dto.giftData } : {}),
             });
         }
         catch (err) {
@@ -181,6 +202,12 @@ class GroupMessageService {
         const msg = await group_message_repository_1.groupMessageRepository.findMessageById(messageId);
         if (!msg) {
             throw new Error('Message not found');
+        }
+        if (msg.type === 'coin_transfer' ||
+            msg.type === 'custom_gift' ||
+            Boolean(msg.coinAmount) ||
+            Boolean(msg.giftId)) {
+            throw new Error('Forbidden: Coin transfers and gift sharing messages cannot be edited');
         }
         await this.assertGroupMessageSender(myId, msg, 'edit');
         const editedAt = Date.now();

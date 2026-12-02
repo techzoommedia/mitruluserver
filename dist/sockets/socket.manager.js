@@ -556,6 +556,10 @@ class SocketManager {
                         audioDuration: msg.audioDuration,
                         timestamp: msg.timestamp,
                         status: msg.status,
+                        type: msg.type,
+                        coinAmount: msg.coinAmount,
+                        giftId: msg.giftId,
+                        giftData: msg.giftData,
                     }, socket.id);
                     callback?.({ success: true, message: savedMessage });
                 }
@@ -665,7 +669,8 @@ class SocketManager {
                 try {
                     const groupId = (data?.groupId || 'telugu').toLowerCase();
                     const msg = data?.message;
-                    if (!msg || (!msg.text && !msg.mediaUrl)) {
+                    const isRichMessage = msg?.type === 'coin_transfer' || msg?.type === 'custom_gift';
+                    if (!msg || (!msg.text && !msg.mediaUrl && !isRichMessage)) {
                         return callback?.({ success: false, error: 'Invalid group message payload' });
                     }
                     const senderId = socket.data.userId || msg.senderId;
@@ -684,6 +689,10 @@ class SocketManager {
                         mediaUrl: msg.mediaUrl,
                         mediaType: msg.mediaType,
                         timestamp: msg.timestamp,
+                        type: msg.type,
+                        coinAmount: msg.coinAmount,
+                        giftId: msg.giftId,
+                        giftData: msg.giftData,
                     }, socket.id);
                     callback?.({ success: true, message: savedMessage });
                 }

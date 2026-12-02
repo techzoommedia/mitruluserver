@@ -81,7 +81,27 @@ class MessageService {
             }
         });
     }
+    resolveMessageMetadata(data) {
+        const hasGift = Boolean(data.giftId || data.giftData);
+        const parsedCoins = Number(data.coinAmount);
+        const hasCoins = Number.isFinite(parsedCoins) && parsedCoins > 0;
+        let type = 'text';
+        if (data.type === 'coin_transfer' || data.type === 'custom_gift') {
+            type = data.type;
+        }
+        else if (hasGift) {
+            type = 'custom_gift';
+        }
+        else if (hasCoins) {
+            type = 'coin_transfer';
+        }
+        const coinAmount = hasCoins ? Math.floor(parsedCoins) : 0;
+        const giftId = data.giftId ? String(data.giftId) : undefined;
+        const giftData = data.giftData || undefined;
+        return { type, coinAmount, giftId, giftData };
+    }
     toPublicMessage(d) {
+        const meta = this.resolveMessageMetadata(d || {});
         return {
             id: d.id,
             senderId: d.senderId,
@@ -99,9 +119,13 @@ class MessageService {
             mediaType: d.mediaType,
             audioDuration: d.audioDuration,
             timestamp: d.timestamp,
-            status: d.status || 'sent',
+            status: d.status === 'delivered' || d.status === 'seen' ? d.status : 'sent',
             isEdited: Boolean(d.isEdited),
             editedAt: d.editedAt,
+            type: meta.type,
+            ...(meta.coinAmount > 0 ? { coinAmount: meta.coinAmount } : {}),
+            ...(meta.giftId ? { giftId: meta.giftId } : {}),
+            ...(meta.giftData ? { giftData: meta.giftData } : {}),
         };
     }
     /**
@@ -109,7 +133,15 @@ class MessageService {
      */
     async sendMessage(data, senderSocketId) {
         const { senderId, targetUserId, text } = data;
-        if (!senderId || !targetUserId || !text?.trim()) {
+        const meta = this.resolveMessageMetadata(data);
+        const trimmedText = String(text || '').trim();
+        const resolvedText = trimmedText ||
+            (meta.type === 'coin_transfer' && meta.coinAmount > 0
+                ? `Sent ${meta.coinAmount} Coins 🪙`
+                : meta.type === 'custom_gift'
+                    ? String(meta.giftData?.name || meta.giftData?.teluguName || 'Telugu Gift 🎁')
+                    : '');
+        if (!senderId || !targetUserId || (!resolvedText && !data.mediaUrl)) {
             throw new Error('senderId, targetUserId, and text are required');
         }
         const cleanSenderId = String(senderId).trim();
@@ -138,7 +170,11 @@ class MessageService {
             onlineIds.includes(cleanTargetId) ||
             (dbTarget?.handle && onlineIds.includes(dbTarget.handle)) ||
             (dbTarget?.mitraId && onlineIds.includes(dbTarget.mitraId));
-        const initialStatus = data.status || (isTargetOnline ? 'delivered' : 'sent');
+        const initialStatus = data.status === 'seen'
+            ? 'seen'
+            : isTargetOnline || data.status === 'delivered'
+                ? 'delivered'
+                : 'sent';
         const messageToSave = {
             id: messageId,
             senderId: canonicalSenderId,
@@ -151,13 +187,17 @@ class MessageService {
             targetUserAvatar: targetAvatar,
             targetUserHandle: targetHandle,
             targetUserTeluguName: targetTeluguName,
-            text: String(text).trim(),
+            text: resolvedText,
             mediaUrl: data.mediaUrl || '',
             mediaType: data.mediaType || undefined,
             audioDuration: typeof data.audioDuration === 'number' ? data.audioDuration : undefined,
             timestamp,
             status: initialStatus,
             conversationKey: convKey,
+            type: meta.type,
+            coinAmount: meta.coinAmount,
+            ...(meta.giftId ? { giftId: meta.giftId } : {}),
+            ...(meta.giftData ? { giftData: meta.giftData } : {}),
         };
         // 1. Guaranteed database persistence in MongoDB
         const saved = await message_repository_1.messageRepository.upsertMessage(messageToSave);
@@ -204,8 +244,8 @@ class MessageService {
                 type: 'message',
                 title: senderName || 'కొత్త సందేశం (New Message)',
                 teluguTitle: senderTeluguName ? `${senderTeluguName} నుండి సందేశం` : `${senderName} నుండి సందేశం`,
-                body: text.length > 80 ? `${text.slice(0, 80)}...` : text,
-                teluguBody: text.length > 80 ? `${text.slice(0, 80)}...` : text,
+                body: resolvedText.length > 80 ? `${resolvedText.slice(0, 80)}...` : resolvedText,
+                teluguBody: resolvedText.length > 80 ? `${resolvedText.slice(0, 80)}...` : resolvedText,
                 data: {
                     messageId,
                     senderId: canonicalSenderId,
@@ -239,7 +279,7 @@ class MessageService {
                     socket_manager_1.socketManager.emitToUser(cleanTargetId, 'notification:new', { notification: notifPayload });
                 }
                 if (!(0, push_service_1.markPushDispatchedForMessage)(messageId)) {
-                    const shortBody = text.length > 80 ? `${text.slice(0, 77)}...` : text;
+                    const shortBody = resolvedText.length > 80 ? `${resolvedText.slice(0, 77)}...` : resolvedText;
                     (0, push_service_1.sendPushToUser)(canonicalTargetId, {
                         type: 'message',
                         title: `💬 ${senderName || 'Mitrudu'}`,
@@ -506,22 +546,26 @@ class MessageService {
         const cleanUserId = String(userId).trim();
         const dbUser = await this.resolveUser(cleanUserId);
         const canonicalId = dbUser ? String(dbUser._id) : cleanUserId;
+        const myIdsList = this.getCanonicalIdsForUser(cleanUserId, dbUser);
         const undelivered = await message_repository_1.messageRepository.findMessages({
-            targetUserId: canonicalId,
-            status: 'sent',
+            targetUserId: { $in: myIdsList },
+            status: { $in: ['sent', 'sending'] },
         }, 100);
         if (undelivered.length === 0)
             return;
-        await message_repository_1.messageRepository.updateManyStatus({ targetUserId: canonicalId, status: 'sent' }, 'delivered');
+        await message_repository_1.messageRepository.updateManyStatus({ targetUserId: { $in: myIdsList }, status: { $in: ['sent', 'sending'] } }, 'delivered');
         // Group by sender and notify each sender that their messages reached destination
-        const senders = new Set(undelivered.map((m) => m.senderId));
-        senders.forEach((senderId) => {
-            socket_manager_1.socketManager.emitToUser(senderId, 'direct:status', {
-                targetUserId: senderId,
+        const senders = new Set(undelivered.map((m) => String(m.senderId)));
+        for (const senderId of senders) {
+            if (!senderId)
+                continue;
+            const dbSender = await this.resolveUser(senderId).catch(() => null);
+            this.emitToUserIdentities(senderId, dbSender, 'direct:status', {
+                targetUserId: dbSender ? String(dbSender._id) : senderId,
                 senderId: canonicalId,
                 status: 'delivered',
             });
-        });
+        }
     }
     /**
      * Edit a sent direct message (sender only) and sync in real time to both users
@@ -534,6 +578,12 @@ class MessageService {
         const msg = await message_repository_1.messageRepository.findMessageById(messageId);
         if (!msg) {
             throw new Error('Message not found');
+        }
+        if (msg.type === 'coin_transfer' ||
+            msg.type === 'custom_gift' ||
+            Boolean(msg.coinAmount) ||
+            Boolean(msg.giftId)) {
+            throw new Error('Forbidden: Coin transfers and gift sharing messages cannot be edited');
         }
         const dbMe = await this.resolveUser(String(myId).trim());
         const myIdsLower = new Set(this.getCanonicalIdsForUser(String(myId).trim(), dbMe).map((s) => s.toLowerCase()));

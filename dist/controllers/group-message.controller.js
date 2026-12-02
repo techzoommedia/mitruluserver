@@ -65,9 +65,10 @@ class GroupMessageController {
     async sendMessage(req, res) {
         try {
             const groupId = (req.params.groupId || req.body.groupId || 'telugu').toLowerCase();
-            const { text, senderId, senderName, senderAvatar, senderHandle, senderTeluguName, mediaUrl, mediaType, id, timestamp } = req.body;
+            const { text, senderId, senderName, senderAvatar, senderHandle, senderTeluguName, mediaUrl, mediaType, id, timestamp, type, coinAmount, giftId, giftData, } = req.body;
             const resolvedSenderId = senderId || (0, message_controller_1.getAuthUserId)(req);
-            if (!text && !mediaUrl) {
+            const isRichMessage = type === 'coin_transfer' || type === 'custom_gift';
+            if (!text && !mediaUrl && !isRichMessage) {
                 res.status(400).json({ success: false, error: 'Text or media is required' });
                 return;
             }
@@ -87,6 +88,10 @@ class GroupMessageController {
                 mediaUrl,
                 mediaType,
                 timestamp,
+                type,
+                coinAmount,
+                giftId,
+                giftData,
             });
             res.status(201).json({
                 success: true,
