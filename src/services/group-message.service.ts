@@ -119,10 +119,11 @@ export class GroupMessageService {
     canonicalId: string;
     candidatesLower: Set<string>;
     candidatesRaw: string[];
+    dbUser: any;
   }> {
     const cleanId = String(userId || '').trim();
     if (!cleanId) {
-      return { canonicalId: '', candidatesLower: new Set(), candidatesRaw: [] };
+      return { canonicalId: '', candidatesLower: new Set(), candidatesRaw: [], dbUser: null };
     }
 
     let dbUser: any = null;
@@ -140,7 +141,137 @@ export class GroupMessageService {
       canonicalId,
       candidatesLower: new Set(rawList.map((s) => s.toLowerCase())),
       candidatesRaw: rawList,
+      dbUser,
     };
+  }
+
+  /**
+   * Build MongoDB $or conditions matching both ObjectIds and case-insensitive handles/mitraIds
+   */
+  private buildMemberMatchConditions(memberIds: string[]): any[] {
+    const objectIds: mongoose.Types.ObjectId[] = [];
+    const stringIdsSet = new Set<string>();
+
+    for (const rawMid of memberIds) {
+      const mid = String(rawMid || '').trim();
+      if (!mid) continue;
+      if (mongoose.Types.ObjectId.isValid(mid)) {
+        objectIds.push(new mongoose.Types.ObjectId(mid));
+      } else {
+        const cleanHandle = mid.replace(/^@/, '').trim();
+        if (cleanHandle) {
+          stringIdsSet.add(cleanHandle);
+        }
+      }
+    }
+
+    const memberMatchOr: any[] = [];
+    if (objectIds.length > 0) {
+      memberMatchOr.push({ _id: { $in: objectIds } });
+    }
+    if (stringIdsSet.size > 0) {
+      const regexList = Array.from(stringIdsSet).map(
+        (val) => new RegExp(`^${val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+      );
+      memberMatchOr.push({ handle: { $in: regexList } });
+      memberMatchOr.push({ mitraId: { $in: regexList } });
+    }
+
+    return memberMatchOr;
+  }
+
+  /**
+   * Determine if a DB user record matches a stored member/admin identifier
+   */
+  private doesUserMatchMemberId(user: any, rawMemberId: string): boolean {
+    if (!user || !rawMemberId) return false;
+    const rawLower = String(rawMemberId).trim().toLowerCase();
+    const cleanLower = rawLower.replace(/^@/, '');
+    const uidLower = user._id ? String(user._id).toLowerCase() : '';
+    const handleLower = user.handle ? String(user.handle).toLowerCase().replace(/^@/, '') : '';
+    const mitraLower = user.mitraId ? String(user.mitraId).toLowerCase().replace(/^@/, '') : '';
+    return (
+      (Boolean(uidLower) && uidLower === rawLower) ||
+      (Boolean(handleLower) && (handleLower === rawLower || handleLower === cleanLower)) ||
+      (Boolean(mitraLower) && (mitraLower === rawLower || mitraLower === cleanLower))
+    );
+  }
+
+  /**
+   * Batch-reconcile stored group member IDs against actual non-banned UserModel accounts,
+   * returning exact deduplicated real member counts and pruning orphaned/deleted user IDs.
+   */
+  private async reconcileActiveMemberCounts(groups: any[]): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    const allIds: string[] = [];
+
+    for (const grp of groups) {
+      const ids = this.collectGroupMemberIds(grp);
+      if (ids.length === 0) {
+        counts.set(String(grp.id), 0);
+      } else {
+        allIds.push(...ids);
+      }
+    }
+
+    if (allIds.length === 0 || !this.dbCheck()) {
+      return counts;
+    }
+
+    const memberMatchOr = this.buildMemberMatchConditions(Array.from(new Set(allIds)));
+    if (memberMatchOr.length === 0) {
+      for (const grp of groups) counts.set(String(grp.id), 0);
+      return counts;
+    }
+
+    let activeUsers: any[] = [];
+    try {
+      activeUsers = await UserModel.find({
+        moderationStatus: { $ne: 'banned' },
+        $or: memberMatchOr,
+      })
+        .select('_id handle mitraId')
+        .sort({})
+        .skip(0)
+        .limit(10000)
+        .lean();
+    } catch (err) {
+      console.warn('[GroupMessageService] Active member lookup fallback:', err);
+      for (const grp of groups) {
+        counts.set(String(grp.id), this.collectGroupMemberIds(grp).length);
+      }
+      return counts;
+    }
+
+    for (const grp of groups) {
+      const groupId = String(grp.id);
+      const rawMembers = Array.isArray(grp.members) ? grp.members : [];
+      const rawIds = this.collectGroupMemberIds(grp);
+      const matchedCanonicalIds = new Set<string>();
+
+      for (const mid of rawIds) {
+        for (const u of activeUsers) {
+          if (this.doesUserMatchMemberId(u, mid)) {
+            matchedCanonicalIds.add(String(u._id));
+          }
+        }
+      }
+
+      counts.set(groupId, matchedCanonicalIds.size);
+
+      // Clean orphaned / deleted / banned IDs from grp.members asynchronously
+      const orphanMemberIds = rawMembers.filter(
+        (mid: string) => !activeUsers.some((u) => this.doesUserMatchMemberId(u, mid))
+      );
+      if (orphanMemberIds.length > 0 && typeof ChatGroupModel.updateOne === 'function') {
+        ChatGroupModel.updateOne(
+          { id: groupId.toLowerCase() },
+          { $pull: { members: { $in: orphanMemberIds } } }
+        ).catch(() => {});
+      }
+    }
+
+    return counts;
   }
 
   /**
@@ -218,7 +349,19 @@ export class GroupMessageService {
 
     await this.ensureDefaultGroupSeeded();
     const slug = (groupId || 'telugu').toLowerCase().trim();
-    const { canonicalId } = await this.getUserIdentityCandidates(cleanUserId);
+    const { canonicalId, dbUser } = await this.getUserIdentityCandidates(cleanUserId);
+    if (!dbUser && mongoose.Types.ObjectId.isValid(cleanUserId)) {
+      const staleErr: any = new Error('User account not found. Please log in again.');
+      staleErr.statusCode = 401;
+      staleErr.code = 'ACCOUNT_NOT_FOUND';
+      throw staleErr;
+    }
+    if (dbUser?.moderationStatus === 'banned') {
+      const banErr: any = new Error('Your account cannot join groups.');
+      banErr.statusCode = 403;
+      throw banErr;
+    }
+
     const memberIdToStore = canonicalId || cleanUserId;
 
     const updated = await ChatGroupModel.findOneAndUpdate(
@@ -233,7 +376,8 @@ export class GroupMessageService {
       throw notFoundErr;
     }
 
-    const memberCount = this.collectGroupMemberIds(updated).length;
+    const countsMap = await this.reconcileActiveMemberCounts([updated]);
+    const memberCount = countsMap.get(String(updated.id)) ?? this.collectGroupMemberIds(updated).length;
 
     try {
       const io = socketManager.getIO();
@@ -297,7 +441,8 @@ export class GroupMessageService {
       throw notFoundErr;
     }
 
-    const memberCount = this.collectGroupMemberIds(updated).length;
+    const countsMap = await this.reconcileActiveMemberCounts([updated]);
+    const memberCount = countsMap.get(String(updated.id)) ?? this.collectGroupMemberIds(updated).length;
 
     try {
       const io = socketManager.getIO();
@@ -346,11 +491,15 @@ export class GroupMessageService {
       ? await this.getUserIdentityCandidates(viewerUserId)
       : { candidatesLower: new Set<string>() };
 
+    const activeCountsByGroup = await this.reconcileActiveMemberCounts(dbGroups);
+
     const groups: GroupItem[] = await Promise.all(
       dbGroups.map(async (grp) => {
         const groupMemberIds = this.collectGroupMemberIds(grp);
-        const memberCount = groupMemberIds.length;
+        const reconciledCount = activeCountsByGroup.get(String(grp.id));
+        const memberCount = typeof reconciledCount === 'number' ? reconciledCount : groupMemberIds.length;
         const isMember =
+          memberCount > 0 &&
           viewerIdsLower.size > 0 &&
           groupMemberIds.some((mid) => viewerIdsLower.has(mid.toLowerCase()));
 
@@ -995,22 +1144,7 @@ export class GroupMessageService {
       };
     }
 
-    const objectIds: mongoose.Types.ObjectId[] = [];
-    const stringIds: string[] = [];
-    for (const mid of memberIds) {
-      if (mongoose.Types.ObjectId.isValid(mid)) {
-        objectIds.push(new mongoose.Types.ObjectId(mid));
-      } else {
-        stringIds.push(mid);
-      }
-    }
-
-    const memberMatchOr: any[] = [];
-    if (objectIds.length > 0) memberMatchOr.push({ _id: { $in: objectIds } });
-    if (stringIds.length > 0) {
-      memberMatchOr.push({ handle: { $in: stringIds } });
-      memberMatchOr.push({ mitraId: { $in: stringIds } });
-    }
+    const memberMatchOr = this.buildMemberMatchConditions(memberIds);
 
     if (memberMatchOr.length === 0) {
       return { members: [], totalMembers: 0, page, limit, hasMore: false };
@@ -1052,6 +1186,20 @@ export class GroupMessageService {
         .limit(limit)
         .lean(),
     ]);
+
+    if (totalMembers === 0 && !options.q && Array.isArray((grp as any).members) && (grp as any).members.length > 0) {
+      if (typeof ChatGroupModel.updateOne === 'function') {
+        ChatGroupModel.updateOne(
+          { id: slug },
+          { $pull: { members: { $in: (grp as any).members } } }
+        ).catch(() => {});
+      }
+      try {
+        socketManager.getIO().emit('group:updated', {
+          group: { id: slug, memberCount: 0 },
+        });
+      } catch {}
+    }
 
     const groupAdminSet = new Set((grp?.admins || []).map((a: string) => String(a).toLowerCase()));
 

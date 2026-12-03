@@ -344,4 +344,115 @@ describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Order
       (groupMessageRepository as any).getLatestMessage = origGetLatest;
     }
   });
+
+  test('5. Orphaned/deleted member IDs are reconciled and pruned so getGroups count always matches getGroupMembers', async () => {
+    const origFindOneGroup = ChatGroupModel.findOne.bind(ChatGroupModel);
+    const origFindGroup = ChatGroupModel.find.bind(ChatGroupModel);
+    const origUpdateOne = ChatGroupModel.updateOne.bind(ChatGroupModel);
+    const origInsertMany = ChatGroupModel.insertMany.bind(ChatGroupModel);
+    const origBulkWrite = ChatGroupModel.bulkWrite.bind(ChatGroupModel);
+    const origFindOneUser = UserModel.findOne.bind(UserModel);
+    const origFindUsers = UserModel.find.bind(UserModel);
+    const origCountUsers = UserModel.countDocuments.bind(UserModel);
+    const origGetLatest = groupMessageRepository.getLatestMessage.bind(groupMessageRepository);
+
+    const realUserId = '6b11626605d10448de85600c';
+    const deletedUserId = '6b0fc9315374a82646da53b7';
+    const teluguDoc: any = {
+      ...INDIAN_LANGUAGE_GROUPS[0],
+      members: [deletedUserId, realUserId],
+      admins: [],
+    };
+    const hindiDoc: any = {
+      ...INDIAN_LANGUAGE_GROUPS[2],
+      members: [deletedUserId],
+      admins: [],
+    };
+    const docs = [teluguDoc, hindiDoc];
+    const prunedUpdates: Array<{ id: string; removed: string[] }> = [];
+
+    (ChatGroupModel as any).find = () => ({
+      select: () => ({ lean: async () => docs.map((d) => ({ ...d, members: [...d.members] })) }),
+      sort: () => ({ lean: async () => docs.map((d) => ({ ...d, members: [...d.members] })) }),
+      lean: async () => docs.map((d) => ({ ...d, members: [...d.members] })),
+    });
+    (ChatGroupModel as any).findOne = (filter: any) => {
+      const match = docs.find((d) => d.id === filter?.id);
+      return {
+        select: () => ({ lean: async () => (match ? { ...match, members: [...match.members] } : null) }),
+        lean: async () => (match ? { ...match, members: [...match.members] } : null),
+      };
+    };
+    (ChatGroupModel as any).updateOne = async (filter: any, update: any) => {
+      const removed = update?.$pull?.members?.$in || [];
+      prunedUpdates.push({ id: filter?.id, removed });
+      const target = docs.find((d) => d.id === filter?.id);
+      if (target) {
+        target.members = target.members.filter((m: string) => !removed.includes(m));
+      }
+      return { modifiedCount: 1 };
+    };
+    (ChatGroupModel as any).insertMany = async () => [];
+    (ChatGroupModel as any).bulkWrite = async () => ({ modifiedCount: 0 });
+    (groupMessageRepository as any).getLatestMessage = async () => null;
+
+    const realUserRecord = {
+      _id: realUserId,
+      name: 'mitruluapp',
+      teluguName: 'mitruluapp',
+      handle: 'mitruluapp',
+      mitraId: 'mitruluapp',
+      moderationStatus: 'normal',
+    };
+
+    (UserModel as any).findOne = () => ({
+      lean: () => ({ exec: async () => realUserRecord }),
+    });
+    (UserModel as any).countDocuments = async () => 1;
+    (UserModel as any).find = () => ({
+      select: () => ({
+        sort: () => ({
+          skip: () => ({
+            limit: () => ({
+              lean: async () => [realUserRecord],
+            }),
+          }),
+        }),
+      }),
+    });
+
+    try {
+      const svc = new GroupMessageService(() => true);
+      const groups = await svc.getGroups(realUserId);
+
+      // Telugu had 1 deleted + 1 real user -> accurately counts 1 (matching modal)
+      const telugu = groups.find((g) => g.id === 'telugu')!;
+      assert.equal(telugu.memberCount, 1);
+      assert.equal(telugu.isMember, true);
+
+      // Hindi had only 1 deleted user -> accurately counts 0 (no ghost "1 members")
+      const hindi = groups.find((g) => g.id === 'hindi')!;
+      assert.equal(hindi.memberCount, 0);
+      assert.equal(hindi.isMember, false);
+
+      // Orphaned deleted ID was queued for cleanup
+      assert.equal(prunedUpdates.some((u) => u.id === 'telugu' && u.removed.includes(deletedUserId)), true);
+      assert.equal(prunedUpdates.some((u) => u.id === 'hindi' && u.removed.includes(deletedUserId)), true);
+
+      const modalRes = await svc.getGroupMembers('telugu', { viewerUserId: realUserId });
+      assert.equal(modalRes.totalMembers, telugu.memberCount);
+      assert.equal(modalRes.members.length, 1);
+      assert.equal(modalRes.members[0].handle, 'mitruluapp');
+    } finally {
+      (ChatGroupModel as any).findOne = origFindOneGroup;
+      (ChatGroupModel as any).find = origFindGroup;
+      (ChatGroupModel as any).updateOne = origUpdateOne;
+      (ChatGroupModel as any).insertMany = origInsertMany;
+      (ChatGroupModel as any).bulkWrite = origBulkWrite;
+      (UserModel as any).findOne = origFindOneUser;
+      (UserModel as any).find = origFindUsers;
+      (UserModel as any).countDocuments = origCountUsers;
+      (groupMessageRepository as any).getLatestMessage = origGetLatest;
+    }
+  });
 });
