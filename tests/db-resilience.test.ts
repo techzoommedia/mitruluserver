@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { GroupMessageService } from '../src/services/group-message.service';
 import { UserController } from '../src/controllers/user.controller';
+import { CircleController } from '../src/controllers/circle.controller';
+import { callSessionRepository } from '../src/repositories/call-session.repository';
 import { healthController } from '../src/controllers/health.controller';
 
 describe('Database Resilience & Offline Fast-Fail Guards', () => {
@@ -77,5 +79,76 @@ describe('Database Resilience & Offline Fast-Fail Guards', () => {
     const members = await svc.getGroupMembers('telugu', { page: 1, limit: 20 });
     assert.deepEqual(members.members, []);
     assert.equal(members.totalMembers, 0);
+  });
+
+  test('4. CircleController.getCallHistory fast-fails with 503 DB_UNAVAILABLE when DB is disconnected and reads x-mitrulu-userid', async () => {
+    const origDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { value: 0, configurable: true });
+
+    const controller = new CircleController();
+    let statusCode = 200;
+    let body: any = null;
+    const res: any = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(data: any) {
+        body = data;
+      },
+    };
+
+    const start = Date.now();
+    try {
+      await controller.getCallHistory(
+        { query: { limit: '10' }, headers: { 'x-mitrulu-userid': 'user-123' } } as any,
+        res
+      );
+      const elapsed = Date.now() - start;
+
+      assert.equal(statusCode, 503);
+      assert.equal(body.code, 'DB_UNAVAILABLE');
+      assert.deepEqual(body.calls, []);
+      assert.ok(elapsed < 500, `Expected instant fail (<500ms), got ${elapsed}ms`);
+
+      // When connected and findRecentCalls resolves, it returns formatted calls
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+      const origFind = callSessionRepository.findRecentCalls.bind(callSessionRepository);
+      callSessionRepository.findRecentCalls = async (uid: string) => {
+        assert.equal(uid, 'user-123');
+        return [
+          {
+            _id: 'call_db_1',
+            callId: 'c1',
+            roomName: 'r1',
+            callerId: 'user-123',
+            targetUserId: 'user-456',
+            targetUserName: 'Priya',
+            callType: 'audio',
+            status: 'ended',
+            durationSeconds: 45,
+            createdAt: new Date('2026-12-02T10:00:00Z'),
+          },
+        ];
+      };
+      try {
+        statusCode = 200;
+        await controller.getCallHistory(
+          { query: { limit: '10' }, headers: { 'x-mitrulu-userid': 'user-123' } } as any,
+          res
+        );
+        assert.equal(statusCode, 200);
+        assert.equal(body.success, true);
+        assert.equal(body.calls.length, 1);
+        assert.equal(body.calls[0].direction, 'outgoing');
+        assert.equal(body.calls[0].otherUser.name, 'Priya');
+      } finally {
+        callSessionRepository.findRecentCalls = origFind;
+      }
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(mongoose.connection, 'readyState', origDesc);
+      }
+    }
   });
 });

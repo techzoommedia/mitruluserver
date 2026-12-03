@@ -1,26 +1,22 @@
 import { Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
-import { JWT_SECRET } from '../config/env';
+import { extractAuthToken, verifyAuthToken } from '../middleware/auth.middleware';
 import { messageService } from '../services/message.service';
 
 export function getAuthUserId(req: Request): string | null {
-  const token = req.headers.authorization?.startsWith('Bearer ')
-    ? req.headers.authorization.slice(7)
-    : null;
+  const token = extractAuthToken(req);
 
   if (token) {
-    try {
-      const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-      return String(decoded.userId || decoded.id || '');
-    } catch {
-      // invalid token
+    const decoded: any = verifyAuthToken(token);
+    if (decoded) {
+      const uid = decoded.userId || decoded.id || decoded._id;
+      if (uid) return String(uid);
     }
   }
 
   // Check header or query fallback for internal or client pairing
   const customHeader = req.headers['x-mitrulu-userid'];
   if (customHeader) {
-    return String(customHeader);
+    return String(customHeader).trim();
   }
 
   return null;

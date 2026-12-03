@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { groupMessageRepository } from '../repositories/group-message.repository';
 import { IGroupMessage, GroupMediaType, GroupMessageModel } from '../models/group-message.model';
 import { socketManager } from '../sockets/socket.manager';
@@ -19,6 +20,7 @@ export interface GroupItem {
   isPublic: boolean;
   category: string;
   memberCount: number;
+  isMember?: boolean;
   isHold?: boolean;
   holdReason?: string;
   heldAt?: string | null;
@@ -111,13 +113,220 @@ export class GroupMessageService {
   }
 
   /**
-   * List all available groups with real-time last message and accurate member counts
+   * Resolve canonical candidate IDs for a user (lowercased set + preferred canonical _id)
    */
-  async getGroups(): Promise<GroupItem[]> {
+  private async getUserIdentityCandidates(userId?: string): Promise<{
+    canonicalId: string;
+    candidatesLower: Set<string>;
+    candidatesRaw: string[];
+  }> {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) {
+      return { canonicalId: '', candidatesLower: new Set(), candidatesRaw: [] };
+    }
+
+    let dbUser: any = null;
+    if (this.dbCheck()) {
+      dbUser = await messageService.resolveUser(cleanId).catch(() => null);
+    }
+
+    const rawList = messageService.getCanonicalIdsForUser(cleanId, dbUser);
+    const canonicalId = dbUser?._id ? dbUser._id.toString() : cleanId;
+    if (canonicalId && !rawList.includes(canonicalId)) {
+      rawList.unshift(canonicalId);
+    }
+
+    return {
+      canonicalId,
+      candidatesLower: new Set(rawList.map((s) => s.toLowerCase())),
+      candidatesRaw: rawList,
+    };
+  }
+
+  /**
+   * Collect deduplicated real member + admin IDs stored on a group document
+   */
+  private collectGroupMemberIds(grp: any): string[] {
+    if (!grp) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const raw of [...(grp.members || []), ...(grp.admins || [])]) {
+      const val = String(raw || '').trim();
+      if (!val) continue;
+      const lower = val.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        result.push(val);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Check whether a user has explicitly joined (or administers) the specified group
+   */
+  async isUserGroupMember(groupOrId: string | any, userId?: string): Promise<boolean> {
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId) return false;
+
+    let grp = typeof groupOrId === 'string' ? null : groupOrId;
+    if (!grp) {
+      if (!this.dbCheck()) return false;
+      const slug = String(groupOrId).toLowerCase().trim();
+      if (!slug) return false;
+      grp = await ChatGroupModel.findOne({ id: slug }).select('id members admins').lean();
+    }
+    if (!grp) return false;
+
+    const groupMemberIds = this.collectGroupMemberIds(grp);
+    if (groupMemberIds.length === 0) return false;
+
+    const groupMemberLower = new Set(groupMemberIds.map((id) => id.toLowerCase()));
+    if (groupMemberLower.has(cleanUserId.toLowerCase())) {
+      return true;
+    }
+
+    const { candidatesLower } = await this.getUserIdentityCandidates(cleanUserId);
+    for (const candidate of candidatesLower) {
+      if (groupMemberLower.has(candidate)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Explicit opt-in: user joins a group to unlock messages, live socket room, and member list
+   */
+  async joinGroup(
+    groupId: string,
+    userId: string
+  ): Promise<{ groupId: string; isMember: boolean; memberCount: number; group?: any }> {
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId) {
+      const authErr: any = new Error('Login required to join a group');
+      authErr.statusCode = 401;
+      throw authErr;
+    }
+
+    if (!this.dbCheck()) {
+      const dbErr: any = new Error('Database temporarily unavailable.');
+      dbErr.statusCode = 503;
+      dbErr.code = 'DB_UNAVAILABLE';
+      throw dbErr;
+    }
+
+    await this.ensureDefaultGroupSeeded();
+    const slug = (groupId || 'telugu').toLowerCase().trim();
+    const { canonicalId } = await this.getUserIdentityCandidates(cleanUserId);
+    const memberIdToStore = canonicalId || cleanUserId;
+
+    const updated = await ChatGroupModel.findOneAndUpdate(
+      { id: slug },
+      { $addToSet: { members: memberIdToStore } },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      const notFoundErr: any = new Error(`Group "${slug}" not found`);
+      notFoundErr.statusCode = 404;
+      throw notFoundErr;
+    }
+
+    const memberCount = this.collectGroupMemberIds(updated).length;
+
+    try {
+      const io = socketManager.getIO();
+      const userRoom = `user_${memberIdToStore}`;
+      const rawRoom = `user_${cleanUserId}`;
+      io.in([userRoom, rawRoom]).socketsJoin(`group_${slug}`);
+      io.emit('group:updated', {
+        group: {
+          id: slug,
+          memberCount,
+        },
+      });
+    } catch {}
+
+    return {
+      groupId: slug,
+      isMember: true,
+      memberCount,
+      group: {
+        ...updated,
+        memberCount,
+        isMember: true,
+      },
+    };
+  }
+
+  /**
+   * User explicitly leaves a group and stops receiving its live messages
+   */
+  async leaveGroup(
+    groupId: string,
+    userId: string
+  ): Promise<{ groupId: string; isMember: boolean; memberCount: number }> {
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId) {
+      const authErr: any = new Error('Login required to leave a group');
+      authErr.statusCode = 401;
+      throw authErr;
+    }
+
+    if (!this.dbCheck()) {
+      const dbErr: any = new Error('Database temporarily unavailable.');
+      dbErr.statusCode = 503;
+      dbErr.code = 'DB_UNAVAILABLE';
+      throw dbErr;
+    }
+
+    const slug = (groupId || 'telugu').toLowerCase().trim();
+    const { canonicalId, candidatesRaw } = await this.getUserIdentityCandidates(cleanUserId);
+    const pullIds = Array.from(new Set([cleanUserId, canonicalId, ...candidatesRaw].filter(Boolean)));
+
+    const updated = await ChatGroupModel.findOneAndUpdate(
+      { id: slug },
+      { $pull: { members: { $in: pullIds } } },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      const notFoundErr: any = new Error(`Group "${slug}" not found`);
+      notFoundErr.statusCode = 404;
+      throw notFoundErr;
+    }
+
+    const memberCount = this.collectGroupMemberIds(updated).length;
+
+    try {
+      const io = socketManager.getIO();
+      const rooms = pullIds.map((id) => `user_${id}`);
+      io.in(rooms).socketsLeave(`group_${slug}`);
+      io.emit('group:updated', {
+        group: {
+          id: slug,
+          memberCount,
+        },
+      });
+    } catch {}
+
+    return {
+      groupId: slug,
+      isMember: false,
+      memberCount,
+    };
+  }
+
+  /**
+   * List all available groups with accurate real member counts and viewer opt-in membership status
+   */
+  async getGroups(viewerUserId?: string): Promise<GroupItem[]> {
     if (!this.dbCheck()) {
       return INDIAN_LANGUAGE_GROUPS.map((g) => ({
         ...g,
-        memberCount: 24,
+        memberCount: 0,
+        isMember: false,
       }));
     }
 
@@ -132,18 +341,21 @@ export class GroupMessageService {
       if (idxB !== undefined) return 1;
       return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
     });
-    const totalUsers = await UserModel.countDocuments().catch(() => 0);
+
+    const { candidatesLower: viewerIdsLower } = viewerUserId
+      ? await this.getUserIdentityCandidates(viewerUserId)
+      : { candidatesLower: new Set<string>() };
 
     const groups: GroupItem[] = await Promise.all(
       dbGroups.map(async (grp) => {
-        const latestMsg = await groupMessageRepository.getLatestMessage(grp.id);
-        let memberCount = 1;
-        if (grp.isPublic) {
-          memberCount = Math.max(totalUsers, grp.customMemberCount || 1);
-        } else {
-          const uniqueSenders = await GroupMessageModel.distinct('senderId', { groupId: grp.id });
-          memberCount = Math.max(uniqueSenders.length, grp.customMemberCount || 1);
-        }
+        const groupMemberIds = this.collectGroupMemberIds(grp);
+        const memberCount = groupMemberIds.length;
+        const isMember =
+          viewerIdsLower.size > 0 &&
+          groupMemberIds.some((mid) => viewerIdsLower.has(mid.toLowerCase()));
+
+        // Only expose lastMessage snippet to explicit members
+        const latestMsg = isMember ? await groupMessageRepository.getLatestMessage(grp.id) : null;
 
         const seededDefault = INDIAN_LANGUAGE_GROUPS.find((g) => g.id === String(grp.id).toLowerCase());
         const resolvedAvatar =
@@ -166,13 +378,15 @@ export class GroupMessageService {
           rules: grp.rules,
           admins: grp.admins || [],
           memberCount,
-          lastMessage: latestMsg
-            ? {
-                text: latestMsg.text,
-                senderName: latestMsg.senderName,
-                timestamp: latestMsg.timestamp,
-              }
-            : undefined,
+          isMember,
+          lastMessage:
+            isMember && latestMsg
+              ? {
+                  text: latestMsg.text,
+                  senderName: latestMsg.senderName,
+                  timestamp: latestMsg.timestamp,
+                }
+              : undefined,
         };
       })
     );
@@ -181,29 +395,43 @@ export class GroupMessageService {
   }
 
   /**
-   * Fetch paginated message history for a group
+   * Fetch paginated message history for a group (strictly restricted to joined members unless admin bypass)
    */
   async getMessages(
     groupId: string,
     limit = 50,
     before?: number,
-    viewerUserId?: string
+    viewerUserId?: string,
+    options?: { bypassMembership?: boolean }
   ): Promise<IGroupMessage[]> {
+    const slug = (groupId || 'telugu').toLowerCase().trim();
+
+    if (!options?.bypassMembership) {
+      const allowed = await this.isUserGroupMember(slug, viewerUserId);
+      if (!allowed) {
+        const err: any = new Error('Please join this group to view its messages.');
+        err.statusCode = 403;
+        err.code = 'GROUP_MEMBERSHIP_REQUIRED';
+        throw err;
+      }
+    }
+
     let excludeForIds: string[] | undefined;
     if (viewerUserId) {
-      const dbUser = await messageService.resolveUser(String(viewerUserId).trim());
+      const dbUser = this.dbCheck()
+        ? await messageService.resolveUser(String(viewerUserId).trim()).catch(() => null)
+        : null;
       excludeForIds = messageService.getCanonicalIdsForUser(String(viewerUserId).trim(), dbUser);
     }
-    return await groupMessageRepository.findMessagesByGroup(groupId, limit, before, excludeForIds);
+    return await groupMessageRepository.findMessagesByGroup(slug, limit, before, excludeForIds);
   }
 
   /**
-   * Send a new message to a group and broadcast to all members in real time
+   * Send a new message to a group and broadcast to joined members in real time
    */
   async sendGroupMessage(dto: SendGroupMessageDTO, exceptSocketId?: string): Promise<IGroupMessage> {
     const targetGroupId = (dto.groupId || 'telugu').toLowerCase().trim();
 
-    // Prevent sending messages to groups that are temporarily on hold
     const grp = await ChatGroupModel.findOne({ id: targetGroupId }).lean();
     if (grp && grp.isHold) {
       const holdErr: any = new Error(
@@ -212,6 +440,14 @@ export class GroupMessageService {
       holdErr.isHold = true;
       holdErr.statusCode = 403;
       throw holdErr;
+    }
+
+    const isMember = await this.isUserGroupMember(grp || targetGroupId, dto.senderId);
+    if (!isMember) {
+      const joinErr: any = new Error('Please join this group before sending messages.');
+      joinErr.statusCode = 403;
+      joinErr.code = 'GROUP_MEMBERSHIP_REQUIRED';
+      throw joinErr;
     }
 
     const messageId = dto.id || `gmsg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
@@ -448,7 +684,7 @@ export class GroupMessageService {
     if (!this.dbCheck()) {
       return INDIAN_LANGUAGE_GROUPS.map((g) => ({
         ...g,
-        memberCount: 24,
+        memberCount: 0,
         totalMessages: 0,
         uniqueParticipantsCount: 0,
         adminUsers: [],
@@ -457,7 +693,6 @@ export class GroupMessageService {
 
     await this.ensureDefaultGroupSeeded();
     const dbGroups = await ChatGroupModel.find({}).sort({ createdAt: -1 }).lean();
-    const totalUsers = await UserModel.countDocuments().catch(() => 0);
 
     return await Promise.all(
       dbGroups.map(async (grp) => {
@@ -467,9 +702,7 @@ export class GroupMessageService {
           GroupMessageModel.distinct('senderId', { groupId: grp.id }),
         ]);
 
-        const memberCount = grp.isPublic
-          ? Math.max(totalUsers, grp.customMemberCount || 1)
-          : Math.max(uniqueParticipants.length, grp.customMemberCount || 1);
+        const memberCount = this.collectGroupMemberIds(grp).length;
 
         const adminIds = Array.isArray(grp.admins) ? grp.admins : [];
         let adminUsers: any[] = [];
@@ -594,9 +827,19 @@ export class GroupMessageService {
 
     const resolvedId = dbUser._id.toString();
     const admins = Array.isArray(group.admins) ? [...group.admins] : [];
+    const members = Array.isArray((group as any).members) ? [...(group as any).members] : [];
+    let dirty = false;
     if (!admins.includes(resolvedId)) {
       admins.push(resolvedId);
       group.admins = admins;
+      dirty = true;
+    }
+    if (!members.includes(resolvedId)) {
+      members.push(resolvedId);
+      (group as any).members = members;
+      dirty = true;
+    }
+    if (dirty) {
       await group.save();
     }
 
@@ -698,11 +941,11 @@ export class GroupMessageService {
   }
 
   /**
-   * Get members of a chat group with scroll-based pagination and search
+   * Get actual joined members of a chat group with scroll-based pagination and search
    */
   async getGroupMembers(
     groupId: string,
-    options: { page?: number; limit?: number; q?: string } = {}
+    options: { page?: number; limit?: number; q?: string; viewerUserId?: string; bypassMembership?: boolean } = {}
   ): Promise<{
     members: any[];
     totalMembers: number;
@@ -726,22 +969,75 @@ export class GroupMessageService {
 
     await this.ensureDefaultGroupSeeded();
 
-    const skip = (page - 1) * limit;
+    const grp = await ChatGroupModel.findOne({ id: slug }).select('id members admins').lean().catch(() => null);
+    if (!grp) {
+      return { members: [], totalMembers: 0, page, limit, hasMore: false };
+    }
 
-    const filter: any = { moderationStatus: { $ne: 'banned' } };
+    if (!options.bypassMembership) {
+      const allowed = await this.isUserGroupMember(grp, options.viewerUserId);
+      if (!allowed) {
+        const err: any = new Error('Please join this group to view group members.');
+        err.statusCode = 403;
+        err.code = 'GROUP_MEMBERSHIP_REQUIRED';
+        throw err;
+      }
+    }
+
+    const memberIds = this.collectGroupMemberIds(grp);
+    if (memberIds.length === 0) {
+      return {
+        members: [],
+        totalMembers: 0,
+        page,
+        limit,
+        hasMore: false,
+      };
+    }
+
+    const objectIds: mongoose.Types.ObjectId[] = [];
+    const stringIds: string[] = [];
+    for (const mid of memberIds) {
+      if (mongoose.Types.ObjectId.isValid(mid)) {
+        objectIds.push(new mongoose.Types.ObjectId(mid));
+      } else {
+        stringIds.push(mid);
+      }
+    }
+
+    const memberMatchOr: any[] = [];
+    if (objectIds.length > 0) memberMatchOr.push({ _id: { $in: objectIds } });
+    if (stringIds.length > 0) {
+      memberMatchOr.push({ handle: { $in: stringIds } });
+      memberMatchOr.push({ mitraId: { $in: stringIds } });
+    }
+
+    if (memberMatchOr.length === 0) {
+      return { members: [], totalMembers: 0, page, limit, hasMore: false };
+    }
+
+    const skip = (page - 1) * limit;
+    const andClauses: any[] = [
+      { moderationStatus: { $ne: 'banned' } },
+      { $or: memberMatchOr },
+    ];
 
     if (options.q && typeof options.q === 'string' && options.q.trim()) {
       const cleanQ = options.q.replace(/^@/, '').trim();
       const regex = new RegExp(cleanQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [
-        { name: regex },
-        { teluguName: regex },
-        { handle: regex },
-        { mitraId: regex },
-        { location: regex },
-        { bio: regex },
-      ];
+      andClauses.push({
+        $or: [
+          { name: regex },
+          { teluguName: regex },
+          { handle: regex },
+          { mitraId: regex },
+          { location: regex },
+          { bio: regex },
+        ],
+      });
     }
+
+    const filter = { $and: andClauses };
 
     const onlineUserIds = new Set(
       socketManager.getOnlineUserIds().map((id: string) => String(id).toLowerCase())
@@ -757,7 +1053,6 @@ export class GroupMessageService {
         .lean(),
     ]);
 
-    const grp = await ChatGroupModel.findOne({ id: slug }).select('admins').lean().catch(() => null);
     const groupAdminSet = new Set((grp?.admins || []).map((a: string) => String(a).toLowerCase()));
 
     const members = dbUsers.map((u: any) => {

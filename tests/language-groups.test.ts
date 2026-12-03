@@ -196,6 +196,8 @@ describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Order
       assert.equal(result[0].name, 'Telugu');
       assert.equal(result[0].teluguName, 'మన తెలుగు');
       assert.equal(result[0].avatar, '/groups/telugu.webp');
+      assert.equal(result[0].memberCount, 0);
+      assert.equal(result[0].isMember, false);
       assert.equal(result[1].id, 'english');
       assert.equal(result[1].avatar, '/groups/english.webp');
     } finally {
@@ -204,6 +206,142 @@ describe('All 23 Language Groups (22 Indian Languages + English) Seeding & Order
       (ChatGroupModel as any).bulkWrite = origBulkWrite;
       (UserModel as any).countDocuments = origCountDocuments;
       (groupMessageRepository as any).getLatestMessage = origGetLatestMessage;
+    }
+  });
+
+  test('4. Empty groups show 0 members (never 1) and require explicit Join before reading/sending/viewing members', async () => {
+    const origFindOneGroup = ChatGroupModel.findOne.bind(ChatGroupModel);
+    const origFindOneAndUpdate = ChatGroupModel.findOneAndUpdate.bind(ChatGroupModel);
+    const origFindGroup = ChatGroupModel.find.bind(ChatGroupModel);
+    const origInsertMany = ChatGroupModel.insertMany.bind(ChatGroupModel);
+    const origBulkWrite = ChatGroupModel.bulkWrite.bind(ChatGroupModel);
+    const origFindOneUser = UserModel.findOne.bind(UserModel);
+    const origFindUsers = UserModel.find.bind(UserModel);
+    const origCountUsers = UserModel.countDocuments.bind(UserModel);
+    const origFindMsgs = groupMessageRepository.findMessagesByGroup.bind(groupMessageRepository);
+    const origGetLatest = groupMessageRepository.getLatestMessage.bind(groupMessageRepository);
+
+    const groupDoc: any = {
+      ...INDIAN_LANGUAGE_GROUPS.find((g) => g.id === 'malayalam')!,
+      members: [] as string[],
+      admins: [] as string[],
+    };
+
+    (ChatGroupModel as any).find = () => ({
+      select: () => ({ lean: async () => [groupDoc] }),
+      sort: () => ({ lean: async () => [groupDoc] }),
+      lean: async () => [groupDoc],
+    });
+    (ChatGroupModel as any).insertMany = async () => [];
+    (ChatGroupModel as any).bulkWrite = async () => ({ modifiedCount: 0 });
+    (ChatGroupModel as any).findOne = (filter: any) => ({
+      select: () => ({
+        lean: async () => (filter?.id === 'malayalam' ? { ...groupDoc } : null),
+      }),
+      lean: async () => (filter?.id === 'malayalam' ? { ...groupDoc } : null),
+    });
+    (ChatGroupModel as any).findOneAndUpdate = (filter: any, update: any) => ({
+      lean: async () => {
+        if (filter?.id !== 'malayalam') return null;
+        if (update?.$addToSet?.members) {
+          const val = String(update.$addToSet.members);
+          if (!groupDoc.members.includes(val)) groupDoc.members.push(val);
+        }
+        if (update?.$pull?.members?.$in) {
+          const rm = new Set(update.$pull.members.$in.map(String));
+          groupDoc.members = groupDoc.members.filter((m: string) => !rm.has(m));
+        }
+        return { ...groupDoc };
+      },
+    });
+    (UserModel as any).findOne = () => ({
+      lean: () => ({
+        exec: async () => null,
+      }),
+    });
+    (UserModel as any).countDocuments = async () => groupDoc.members.length;
+    (UserModel as any).find = () => ({
+      select: () => ({
+        sort: () => ({
+          skip: () => ({
+            limit: () => ({
+              lean: async () =>
+                groupDoc.members.map((id: string) => ({
+                  _id: id,
+                  name: 'Joined Friend',
+                  handle: id,
+                  mitraId: id,
+                })),
+            }),
+          }),
+        }),
+      }),
+    });
+    (groupMessageRepository as any).findMessagesByGroup = async () => [
+      { id: 'msg_1', groupId: 'malayalam', senderId: 'other', text: 'Secret hello' },
+    ];
+    (groupMessageRepository as any).getLatestMessage = async () => ({
+      text: 'Latest chat text',
+      senderName: 'Other',
+      timestamp: Date.now(),
+    });
+
+    try {
+      const svc = new GroupMessageService(() => true);
+
+      // Before joining: memberCount is 0, isMember is false, lastMessage is hidden
+      const beforeGroups = await svc.getGroups('new_user_1');
+      assert.equal(beforeGroups[0].memberCount, 0);
+      assert.equal(beforeGroups[0].isMember, false);
+      assert.equal(beforeGroups[0].lastMessage, undefined);
+
+      // Non-member cannot read messages or view members
+      await assert.rejects(
+        () => svc.getMessages('malayalam', 20, undefined, 'new_user_1'),
+        (err: any) => err?.statusCode === 403 && err?.code === 'GROUP_MEMBERSHIP_REQUIRED'
+      );
+      await assert.rejects(
+        () => svc.getGroupMembers('malayalam', { viewerUserId: 'new_user_1' }),
+        (err: any) => err?.statusCode === 403 && err?.code === 'GROUP_MEMBERSHIP_REQUIRED'
+      );
+
+      // Explicit Join
+      const joined = await svc.joinGroup('malayalam', 'new_user_1');
+      assert.equal(joined.isMember, true);
+      assert.equal(joined.memberCount, 1);
+
+      const afterGroups = await svc.getGroups('new_user_1');
+      assert.equal(afterGroups[0].memberCount, 1);
+      assert.equal(afterGroups[0].isMember, true);
+      assert.equal(afterGroups[0].lastMessage?.text, 'Latest chat text');
+
+      // Member can now read messages and list actual joined members
+      const msgs = await svc.getMessages('malayalam', 20, undefined, 'new_user_1');
+      assert.equal(msgs.length, 1);
+      const mems = await svc.getGroupMembers('malayalam', { viewerUserId: 'new_user_1' });
+      assert.equal(mems.totalMembers, 1);
+      assert.equal(mems.members.length, 1);
+
+      // Leave returns group back to 0 members & revokes access
+      const left = await svc.leaveGroup('malayalam', 'new_user_1');
+      assert.equal(left.isMember, false);
+      assert.equal(left.memberCount, 0);
+
+      await assert.rejects(
+        () => svc.getMessages('malayalam', 20, undefined, 'new_user_1'),
+        (err: any) => err?.statusCode === 403
+      );
+    } finally {
+      (ChatGroupModel as any).findOne = origFindOneGroup;
+      (ChatGroupModel as any).findOneAndUpdate = origFindOneAndUpdate;
+      (ChatGroupModel as any).find = origFindGroup;
+      (ChatGroupModel as any).insertMany = origInsertMany;
+      (ChatGroupModel as any).bulkWrite = origBulkWrite;
+      (UserModel as any).findOne = origFindOneUser;
+      (UserModel as any).find = origFindUsers;
+      (UserModel as any).countDocuments = origCountUsers;
+      (groupMessageRepository as any).findMessagesByGroup = origFindMsgs;
+      (groupMessageRepository as any).getLatestMessage = origGetLatest;
     }
   });
 });

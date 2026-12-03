@@ -174,7 +174,9 @@ export class AdminGroupController {
     try {
       const groupId = (req.params.groupId || req.query.groupId || 'telugu').toString().toLowerCase().trim();
       const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 50, 10), 100);
-      const messages = await groupMessageService.getMessages(groupId, limit);
+      const messages = await groupMessageService.getMessages(groupId, limit, undefined, undefined, {
+        bypassMembership: true,
+      });
       res.json({ success: true, groupId, messages });
     } catch (err: any) {
       console.error('[AdminGroupController getGroupMessages error]:', err);

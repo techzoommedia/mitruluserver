@@ -8,6 +8,7 @@ import { callService } from '../services/call.service';
 import { communityRoomService } from '../services/community-room.service';
 import { communityRoomStoreService } from '../services/room-store.service';
 import { UserModel } from '../models/user.model';
+import { ChatGroupModel } from '../models/chat-group.model';
 import { messageService } from '../services/message.service';
 import { groupMessageService } from '../services/group-message.service';
 import { sendIncomingCallPush } from '../services/push.service';
@@ -174,10 +175,35 @@ export class SocketManager {
             .select('_id handle mitraId')
             .lean()
             .then((u: any) => {
+              const memberIds = [uid];
               if (u) {
-                if (u.handle) socket.join(`user_${String(u.handle).toLowerCase()}`);
-                if (u.mitraId) socket.join(`user_${String(u.mitraId).toLowerCase()}`);
+                if (u.handle) {
+                  socket.join(`user_${String(u.handle).toLowerCase()}`);
+                  memberIds.push(String(u.handle));
+                }
+                if (u.mitraId) {
+                  socket.join(`user_${String(u.mitraId).toLowerCase()}`);
+                  memberIds.push(String(u.mitraId));
+                }
               }
+
+              // Join ONLY groups that this user has explicitly joined (never auto-join everyone)
+              ChatGroupModel.find({
+                $or: [
+                  { members: { $in: memberIds } },
+                  { admins: { $in: memberIds } },
+                ],
+              })
+                .select('id')
+                .lean()
+                .then((joinedGroups: any[]) => {
+                  for (const g of joinedGroups) {
+                    if (g?.id) {
+                      socket.join(`group_${String(g.id).toLowerCase()}`);
+                    }
+                  }
+                })
+                .catch(() => {});
             })
             .catch(() => { });
 
@@ -202,8 +228,7 @@ export class SocketManager {
         }
       }
 
-      // Automatically join public Telugu community group room
-      socket.join('group_telugu');
+      // Note: Do NOT auto-join any group room here. Users must join a group explicitly to receive its messages.
 
       // Send instant active online users list to connecting socket
       socket.emit('circle:online_users', {
@@ -704,14 +729,31 @@ export class SocketManager {
         }
       });
 
-      // ── Event: Group Messaging (Public Community Groups e.g. Telugu) ──
-      socket.on('group:join', (data: { groupId?: string }) => {
-        const gid = data?.groupId || 'telugu';
-        socket.join(`group_${gid}`);
+      // ── Event: Group Messaging (Opt-in Membership Enforced) ──
+      socket.on('group:join', async (data: { groupId?: string }, callback?: Function) => {
+        const gid = (data?.groupId || 'telugu').toLowerCase().trim();
+        const uid = socket.data.userId ? String(socket.data.userId) : '';
+        if (!uid) {
+          socket.leave(`group_${gid}`);
+          callback?.({ success: false, code: 'GROUP_MEMBERSHIP_REQUIRED', error: 'Login and join group first' });
+          return;
+        }
+        try {
+          const isMember = await groupMessageService.isUserGroupMember(gid, uid);
+          if (!isMember) {
+            socket.leave(`group_${gid}`);
+            callback?.({ success: false, code: 'GROUP_MEMBERSHIP_REQUIRED', error: 'Join group before receiving messages' });
+            return;
+          }
+          socket.join(`group_${gid}`);
+          callback?.({ success: true, groupId: gid });
+        } catch {
+          callback?.({ success: false, error: 'Failed to join group socket room' });
+        }
       });
 
       socket.on('group:leave', (data: { groupId?: string }) => {
-        const gid = data?.groupId || 'telugu';
+        const gid = (data?.groupId || 'telugu').toLowerCase().trim();
         socket.leave(`group_${gid}`);
       });
 

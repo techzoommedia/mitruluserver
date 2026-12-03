@@ -14,6 +14,7 @@ export interface IChatGroup extends Document {
   heldBy?: string;
   rules?: string;
   customMemberCount?: number;
+  members: string[];
   admins: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -34,6 +35,7 @@ export const ChatGroupSchema = new Schema<IChatGroup>(
     heldBy: { type: String, default: '' },
     rules: { type: String, default: '' },
     customMemberCount: { type: Number, default: 0 },
+    members: { type: [String], default: [], index: true },
     admins: { type: [String], default: [] },
   },
   {

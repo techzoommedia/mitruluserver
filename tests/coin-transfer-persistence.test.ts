@@ -87,7 +87,7 @@ describe('Message & Group Coin/Gift Metadata Persistence', () => {
     const groupStore = new Map<string, any>();
 
     (ChatGroupModel as any).findOne = () => ({
-      lean: async () => ({ id: 'telugu', isHold: false }),
+      lean: async () => ({ id: 'telugu', isHold: false, members: ['user_a'] }),
     });
     (groupMessageRepository as any).findMessageById = async (id: string) => groupStore.get(id) || null;
     (groupMessageRepository as any).createMessage = async (doc: any) => {
@@ -97,6 +97,18 @@ describe('Message & Group Coin/Gift Metadata Persistence', () => {
     };
 
     try {
+      await assert.rejects(
+        () =>
+          groupMessageService.sendGroupMessage({
+            id: 'gmsg_blocked_non_member',
+            groupId: 'telugu',
+            senderId: 'outsider_user',
+            senderName: 'Outsider',
+            text: 'Unauthorized send',
+          }),
+        /join this group/i
+      );
+
       const created = await groupMessageService.sendGroupMessage({
         id: 'gmsg_coin_test_1',
         groupId: 'telugu',

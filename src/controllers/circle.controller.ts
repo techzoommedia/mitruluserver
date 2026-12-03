@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET, LIVEKIT_URL } from '../config/env';
+import { isDatabaseConnected } from '../config/database';
 import { extractAuthToken, verifyAuthToken } from '../middleware/auth.middleware';
 import { userService } from '../services/user.service';
 import { communityRoomService } from '../services/community-room.service';
@@ -486,19 +487,27 @@ export class CircleController {
 
   async getCallHistory(req: Request, res: Response): Promise<void> {
     try {
-      const token = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7)
-        : null;
-      let userId = (req.query.userId as string) || (req as any).user?.userId;
-      if (token) {
-        try {
-          const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-          userId = decoded.userId || decoded.id || userId;
-        } catch {}
-      }
+      const authUserId = this.extractAuthUserId(req);
+      const headerUserId = req.headers['x-mitrulu-userid'];
+      const userId =
+        authUserId ||
+        (req.query.userId as string) ||
+        (req as any).user?.userId ||
+        (typeof headerUserId === 'string' && headerUserId.trim() ? headerUserId.trim() : undefined);
 
       if (!userId) {
         res.json({ success: true, calls: [], count: 0 });
+        return;
+      }
+
+      if (!isDatabaseConnected()) {
+        res.status(503).json({
+          success: false,
+          code: 'DB_UNAVAILABLE',
+          calls: [],
+          count: 0,
+          error: 'Database temporarily unavailable.',
+        });
         return;
       }
 
@@ -567,7 +576,7 @@ export class CircleController {
   async getIncomingCall(req: Request, res: Response): Promise<void> {
     try {
       const userId = this.extractAuthUserId(req);
-      if (!userId) {
+      if (!userId || !isDatabaseConnected()) {
         res.json({ success: true, hasIncomingCall: false, call: null });
         return;
       }

@@ -6,6 +6,12 @@ const router = Router();
 router.get(['/api/groups', '/api/groups/', '/groups', '/groups/'], (req, res) =>
   groupMessageController.getGroups(req, res)
 );
+router.post(['/api/groups/:groupId/join', '/api/groups/:groupId/join/', '/groups/:groupId/join', '/groups/:groupId/join/'], (req, res) =>
+  groupMessageController.joinGroup(req, res)
+);
+router.post(['/api/groups/:groupId/leave', '/api/groups/:groupId/leave/', '/groups/:groupId/leave', '/groups/:groupId/leave/'], (req, res) =>
+  groupMessageController.leaveGroup(req, res)
+);
 router.get(['/api/groups/:groupId/members', '/api/groups/:groupId/members/', '/groups/:groupId/members', '/groups/:groupId/members/'], (req, res) =>
   groupMessageController.getMembers(req, res)
 );
