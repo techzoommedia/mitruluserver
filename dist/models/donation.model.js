@@ -74,6 +74,9 @@ exports.DonationSchema = new mongoose_1.Schema({
     isSpendProofSubmitted: { type: Boolean, default: false },
     receiptPdfUrl: { type: String },
 }, { collection: 'donations', timestamps: true });
+exports.DonationSchema.index({ institutionId: 1, paymentStatus: 1, createdAt: -1 });
+exports.DonationSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
+exports.DonationSchema.index({ razorpayOrderId: 1 }, { sparse: true });
 exports.DonationModel = mongoose_1.default.models.Donation ||
     mongoose_1.default.model('Donation', exports.DonationSchema);
 exports.default = exports.DonationModel;

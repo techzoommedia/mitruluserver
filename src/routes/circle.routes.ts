@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { circleController } from '../controllers/circle.controller';
+import { requireInternalSecret } from '../middleware/auth.middleware';
 import { socketManager } from '../sockets/socket.manager';
 
 const router = Router();
@@ -55,24 +56,27 @@ router.get(['/api/circle/call/history', '/api/circle/call/history/', '/circle/ca
 router.post(['/api/circle/call/end', '/api/circle/call/end/', '/circle/call/end', '/circle/call/end/'], (req, res) =>
   circleController.endCallHttp(req, res)
 );
+router.post(['/api/circle/call/rate', '/api/circle/call/rate/', '/circle/call/rate', '/circle/call/rate/'], (req, res) =>
+  circleController.rateCallHttp(req, res)
+);
 
 // Internal Next.js <-> Server notification routes
-router.post(['/api/internal/circle/sync-active', '/internal/circle/sync-active'], (req, res) =>
+router.post(['/api/internal/circle/sync-active', '/internal/circle/sync-active'], requireInternalSecret, (req, res) =>
   circleController.syncActive(req, res)
 );
-router.post(['/api/internal/circle/notify-incoming-call', '/internal/circle/notify-incoming-call'], (req, res) =>
+router.post(['/api/internal/circle/notify-incoming-call', '/internal/circle/notify-incoming-call'], requireInternalSecret, (req, res) =>
   circleController.notifyIncomingCall(req, res)
 );
-router.post(['/api/internal/circle/notify-call-response', '/internal/circle/notify-call-response'], (req, res) =>
+router.post(['/api/internal/circle/notify-call-response', '/internal/circle/notify-call-response'], requireInternalSecret, (req, res) =>
   circleController.notifyCallResponse(req, res)
 );
-router.post(['/api/internal/circle/notify-call-end', '/internal/circle/notify-call-end'], (req, res) =>
+router.post(['/api/internal/circle/notify-call-end', '/internal/circle/notify-call-end'], requireInternalSecret, (req, res) =>
   circleController.notifyCallEnd(req, res)
 );
-router.post(['/api/internal/circle/notify-rooms-changed', '/internal/circle/notify-rooms-changed'], (req, res) =>
+router.post(['/api/internal/circle/notify-rooms-changed', '/internal/circle/notify-rooms-changed'], requireInternalSecret, (req, res) =>
   circleController.notifyRoomsChanged(req, res)
 );
-router.post(['/api/internal/circle/notify-room-action', '/internal/circle/notify-room-action'], (req, res) =>
+router.post(['/api/internal/circle/notify-room-action', '/internal/circle/notify-room-action'], requireInternalSecret, (req, res) =>
   circleController.notifyRoomAction(req, res)
 );
 

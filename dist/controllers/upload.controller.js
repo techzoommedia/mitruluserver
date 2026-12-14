@@ -8,16 +8,19 @@ cloudinary_1.v2.config({
     api_secret: process.env.CLOUDINARY_API_SECRET,
     secure: true,
 });
+const SAFE_FOLDER_RE = /^mitrulu\/[a-zA-Z0-9_-]{1,40}$/;
 class UploadController {
     async signUpload(req, res) {
         try {
             const type = req.body?.type === 'video' ? 'video' : 'image';
             const category = req.body?.category;
             const isAvatar = req.body?.isAvatar || category === 'avatar' || category === 'logo';
-            const requestedFolder = typeof req.body?.folder === 'string' && req.body.folder.startsWith('mitrulu/')
-                ? req.body.folder
-                : null;
-            const folder = requestedFolder || (type === 'video' ? 'mitrulu/videos' : (isAvatar ? 'mitrulu/avatars' : 'mitrulu/images'));
+            const rawFolder = typeof req.body?.folder === 'string' ? req.body.folder.trim() : '';
+            if (rawFolder && (!SAFE_FOLDER_RE.test(rawFolder) || rawFolder.includes('..'))) {
+                res.status(400).json({ error: 'Invalid upload folder path' });
+                return;
+            }
+            const folder = rawFolder || (type === 'video' ? 'mitrulu/videos' : (isAvatar ? 'mitrulu/avatars' : 'mitrulu/images'));
             const timestamp = Math.round(new Date().getTime() / 1000);
             const apiSecret = process.env.CLOUDINARY_API_SECRET;
             const apiKey = process.env.CLOUDINARY_API_KEY;
@@ -99,10 +102,13 @@ class UploadController {
                 res.status(400).json({ error: 'No image data provided. Provide a dataUrl or base64 string.' });
                 return;
             }
-            const isCompact = Boolean(isAvatar || isLogo || category === 'avatar' || category === 'logo' || folder?.includes('avatar') || folder?.includes('logo'));
-            const targetFolder = folder && typeof folder === 'string' && folder.startsWith('mitrulu/')
-                ? folder
-                : (isCompact ? 'mitrulu/avatars' : 'mitrulu/images');
+            const rawFolder = typeof folder === 'string' ? folder.trim() : '';
+            if (rawFolder && (!SAFE_FOLDER_RE.test(rawFolder) || rawFolder.includes('..'))) {
+                res.status(400).json({ error: 'Invalid upload folder path' });
+                return;
+            }
+            const isCompact = Boolean(isAvatar || isLogo || category === 'avatar' || category === 'logo' || rawFolder.includes('avatar') || rawFolder.includes('logo'));
+            const targetFolder = rawFolder || (isCompact ? 'mitrulu/avatars' : 'mitrulu/images');
             const uploadRes = await cloudinary_1.v2.uploader.upload(payload, {
                 folder: targetFolder,
                 resource_type: 'image',

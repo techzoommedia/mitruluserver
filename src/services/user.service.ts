@@ -68,7 +68,7 @@ export class UserService {
             teluguName: u.teluguName || u.name,
             handle: u.mitraId || u.handle,
             mitraId: u.mitraId || u.handle,
-            avatar: u.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&h=200&fit=crop',
+            avatar: u.avatar || '',
             bio: u.bio || '',
             teluguBio: u.teluguBio || '',
             location: u.location || 'హైదరాబాద్, తెలంగాణ',

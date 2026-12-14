@@ -13,7 +13,7 @@ export class UserRepository implements IUserRepository {
   async findActiveUsers(): Promise<any[]> {
     return UserModel.find({ isCallActive: true })
       .select(
-        'name teluguName handle mitraId avatar bio teluguBio location isVerified gender profession callCategory isCallActive callLanguage callRating callRatingCount callRateCoins coins earnedCoins callActiveAt'
+        'name teluguName handle mitraId avatar bio teluguBio location isVerified gender profession callCategory isCallActive callLanguage callRating callRatingCount callRateCoins callActiveAt'
       )
       .sort({ callActiveAt: -1, callRating: -1 })
       .lean();
@@ -36,14 +36,20 @@ export class UserRepository implements IUserRepository {
   }
 
   async deductCoins(id: string, amount: number): Promise<IUser | null> {
-    return UserModel.findByIdAndUpdate(
-      id,
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return UserModel.findById(id);
+    }
+    return UserModel.findOneAndUpdate(
+      { _id: id, coins: { $gte: amount } },
       { $inc: { coins: -amount } },
       { new: true }
     );
   }
 
   async refundCoins(id: string, amount: number): Promise<IUser | null> {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return UserModel.findById(id);
+    }
     return UserModel.findByIdAndUpdate(
       id,
       { $inc: { coins: amount } },

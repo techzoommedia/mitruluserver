@@ -60,6 +60,9 @@ exports.NotificationSchema = new mongoose_1.Schema({
     link: { type: String, default: '' },
     isRead: { type: Boolean, default: false, index: true },
 }, { collection: 'notifications', timestamps: true });
+exports.NotificationSchema.index({ recipient: 1, createdAt: -1 });
+exports.NotificationSchema.index({ recipient: 1, isRead: 1 });
+exports.NotificationSchema.index({ recipient: 1, 'data.messageId': 1 }, { sparse: true });
 exports.NotificationModel = mongoose_1.default.models.Notification ||
     mongoose_1.default.model('Notification', exports.NotificationSchema);
 exports.default = exports.NotificationModel;

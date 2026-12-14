@@ -205,13 +205,18 @@ export class CommunityRoomService {
     };
   }
 
-  getRoomActions(roomId: string, callerUserId?: string) {
+  getRoomActions(roomId: string, callerUserId?: string, isAdminCaller = false) {
     if (!roomId) {
       throw new Error('roomId is required');
     }
 
     const room = communityRoomStoreService.getRoom(roomId, callerUserId);
     const participants = communityRoomStoreService.getSortedParticipants(roomId, callerUserId);
+    const canSeeBlocked =
+      isAdminCaller ||
+      (Boolean(callerUserId) &&
+        (this.isUserRoomAdmin(roomId, callerUserId) ||
+          (room.adminId && String(room.adminId).toLowerCase() === String(callerUserId).toLowerCase())));
 
     return {
       success: true,
@@ -220,12 +225,12 @@ export class CommunityRoomService {
       memberCount: participants.length,
       speakingCount: participants.filter((p) => !p.isMuted).length,
       participants,
-      blockedUserIds: Array.from(room.blockedUserIds),
+      blockedUserIds: canSeeBlocked ? Array.from(room.blockedUserIds) : [],
     };
   }
 
   handleRoomAction(body: any) {
-    const { roomId, action, participant, targetUserId, actorUserId } = body;
+    const { roomId, action, participant, targetUserId, actorUserId, isPlatformAdmin, dbRoomAdmins } = body;
     if (!roomId || !action) {
       throw new Error('roomId and action are required');
     }
@@ -239,20 +244,37 @@ export class CommunityRoomService {
       throw err;
     }
 
+    const actorLower = actorUserId ? String(actorUserId).toLowerCase() : '';
+    const isDbAdmin =
+      Array.isArray(dbRoomAdmins) &&
+      actorLower !== '' &&
+      dbRoomAdmins.some((a: string) => String(a).toLowerCase() === actorLower);
+    const isAuthorizedAdmin =
+      Boolean(isPlatformAdmin) ||
+      isDbAdmin ||
+      this.isUserRoomAdmin(roomId, actorUserId) ||
+      Boolean(room.adminId && actorLower && String(room.adminId).toLowerCase() === actorLower);
+
+    const requireRoomAdmin = () => {
+      if (!isAuthorizedAdmin) {
+        const err: any = new Error('Forbidden: Room admin privileges required for this action');
+        err.statusCode = 403;
+        throw err;
+      }
+    };
+
     switch (action) {
       case 'join': {
         if (!participant || !participant.id) {
           throw new Error('participant data required');
         }
-        const isAdmin = this.isUserRoomAdmin(roomId, participant.id);
+        const isAdmin = Boolean(isPlatformAdmin) || isDbAdmin || this.isUserRoomAdmin(roomId, participant.id);
         const result = communityRoomStoreService.join(roomId, {
           id: participant.id,
           name: participant.name || 'User',
           teluguName: participant.teluguName,
           handle: participant.handle || 'user',
-          avatar:
-            participant.avatar ||
-            'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&h=200&fit=crop',
+          avatar: participant.avatar || '',
           role: isAdmin ? 'admin' : (participant.role || (room.participants.size === 0 ? 'host' : 'speaker')),
           isMuted: Boolean(participant.isMuted),
           isRestricted: false,
@@ -270,6 +292,9 @@ export class CommunityRoomService {
 
       case 'leave': {
         const uid = targetUserId || actorUserId;
+        if (targetUserId && actorUserId && String(targetUserId) !== String(actorUserId)) {
+          requireRoomAdmin();
+        }
         if (uid) {
           communityRoomStoreService.leave(roomId, uid);
         }
@@ -277,6 +302,7 @@ export class CommunityRoomService {
       }
 
       case 'terminate': {
+        requireRoomAdmin();
         communityRoomStoreService.clearRoom(roomId);
         break;
       }
@@ -305,6 +331,7 @@ export class CommunityRoomService {
       }
 
       case 'mute': {
+        requireRoomAdmin();
         if (!targetUserId) throw new Error('targetUserId required');
         const target = room.participants.get(targetUserId);
         if (target) {
@@ -315,6 +342,7 @@ export class CommunityRoomService {
       }
 
       case 'unmute': {
+        requireRoomAdmin();
         if (!targetUserId) throw new Error('targetUserId required');
         const target = room.participants.get(targetUserId);
         if (target) {
@@ -325,12 +353,14 @@ export class CommunityRoomService {
       }
 
       case 'remove': {
+        requireRoomAdmin();
         if (!targetUserId) throw new Error('targetUserId required');
         communityRoomStoreService.leave(roomId, targetUserId);
         break;
       }
 
       case 'block': {
+        requireRoomAdmin();
         if (!targetUserId) throw new Error('targetUserId required');
         room.blockedUserIds.add(targetUserId);
         communityRoomStoreService.leave(roomId, targetUserId);

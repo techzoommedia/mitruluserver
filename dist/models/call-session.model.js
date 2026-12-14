@@ -55,9 +55,13 @@ exports.CallSessionSchema = new mongoose_1.Schema({
         index: true,
     },
     durationSeconds: { type: Number, default: 0 },
+    costCoins: { type: Number, default: 0 },
     rating: { type: Number },
     feedback: { type: String, default: '' },
     endedAt: { type: Date },
 }, { collection: 'callsessions', timestamps: true });
+exports.CallSessionSchema.index({ targetUserId: 1, status: 1, createdAt: -1 });
+exports.CallSessionSchema.index({ callerId: 1, status: 1, createdAt: -1 });
+exports.CallSessionSchema.index({ callerId: 1, targetUserId: 1, status: 1, createdAt: -1 });
 exports.CallSessionModel = mongoose_1.default.models.CallSession ||
     mongoose_1.default.model('CallSession', exports.CallSessionSchema);

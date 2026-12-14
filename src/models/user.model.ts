@@ -155,7 +155,13 @@ export const UserSchema = new Schema<IUser>(
   { collection: 'users', timestamps: true }
 );
 
-// High-performance compound indexes for Circle active users query
+// High-performance indexes for auth, profile lookups, social graph, moderation & Circle active users
+UserSchema.index({ handle: 1 });
+UserSchema.index({ email: 1 }, { sparse: true });
+UserSchema.index({ moderationStatus: 1 });
+UserSchema.index({ followers: 1 });
+UserSchema.index({ following: 1 });
+UserSchema.index({ scheduledDeletionAt: 1, moderationStatus: 1, createdAt: -1 });
 UserSchema.index({ isCallActive: 1, callActiveAt: -1, callRating: -1 });
 UserSchema.index({ isCallActive: 1, gender: 1 });
 

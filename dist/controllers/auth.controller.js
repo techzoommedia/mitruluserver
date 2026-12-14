@@ -5,8 +5,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.authController = exports.AuthController = void 0;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
+const mongoose_1 = __importDefault(require("mongoose"));
 const env_1 = require("../config/env");
 const user_model_1 = __importDefault(require("../models/user.model"));
+const post_model_1 = __importDefault(require("../models/post.model"));
 class AuthController {
     async getMe(req, res) {
         try {
@@ -24,13 +26,22 @@ class AuthController {
             }
             const decoded = jsonwebtoken_1.default.verify(token, env_1.JWT_SECRET, { algorithms: ['HS256'] });
             const userId = decoded.userId || decoded.id || decoded._id;
-            if (!userId) {
+            if (!userId || !mongoose_1.default.Types.ObjectId.isValid(String(userId))) {
                 res.status(401).json({ authenticated: false, error: 'Invalid token payload' });
                 return;
             }
-            const user = await user_model_1.default.findById(userId).lean();
+            const [user, postsCount] = await Promise.all([
+                user_model_1.default.findById(userId)
+                    .select('name teluguName email handle mitraId avatar bio teluguBio isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
+                    .lean(),
+                post_model_1.default.countDocuments({ author: userId }),
+            ]);
             if (!user) {
                 res.status(404).json({ authenticated: false, error: 'User not found' });
+                return;
+            }
+            if (user.moderationStatus === 'banned') {
+                res.status(403).json({ authenticated: false, error: 'Account suspended' });
                 return;
             }
             res.json({
@@ -46,18 +57,18 @@ class AuthController {
                     avatar: user.avatar || '',
                     bio: user.bio || user.teluguBio || '',
                     isVerified: Boolean(user.isVerified),
-                    followersCount: user.followersCount || 0,
-                    followingCount: user.followingCount || 0,
-                    postsCount: user.postsCount || 0,
-                    coins: user.coins || 0,
-                    earnedCoins: user.earnedCoins || 0,
+                    followersCount: Array.isArray(user.followers) ? user.followers.length : 0,
+                    followingCount: Array.isArray(user.following) ? user.following.length : 0,
+                    postsCount,
+                    coins: user.coins ?? 0,
+                    earnedCoins: user.earnedCoins ?? 0,
                     isCallActive: Boolean(user.isCallActive),
                     gender: user.gender,
                     profession: user.profession,
                     callLanguage: user.callLanguage,
-                    callRating: user.callRating || 5.0,
-                    callRatingCount: user.callRatingCount || 0,
-                    callRateCoins: user.callRateCoins || 0,
+                    callRating: user.callRating ?? 5.0,
+                    callRatingCount: user.callRatingCount ?? 0,
+                    callRateCoins: user.callRateCoins ?? 500,
                 },
             });
         }
@@ -65,11 +76,13 @@ class AuthController {
             res.status(401).json({ authenticated: false, error: error.message || 'Token verification failed' });
         }
     }
-    async sendOtp(req, res) {
-        try {
-            const webBase = process.env.NEXTAUTH_URL || 'http://localhost:3000';
+    async proxyWebAuth(req, res, pathname, fallbackError) {
+        const webBase = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        const doFetch = async (url) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 10_000);
             try {
-                const nextRes = await fetch(`${webBase}/api/auth/send-otp`, {
+                return await fetch(url, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -77,61 +90,36 @@ class AuthController {
                         ...(req.headers['x-mitrulu-client'] ? { 'x-mitrulu-client': String(req.headers['x-mitrulu-client']) } : {}),
                     },
                     body: JSON.stringify(req.body),
+                    signal: controller.signal,
                 });
-                const data = await nextRes.json();
-                res.status(nextRes.status).json(data);
-                return;
             }
-            catch {
-                const liveRes = await fetch('https://www.mitrulu.in/api/auth/send-otp', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                    },
-                    body: JSON.stringify(req.body),
-                });
-                const liveData = await liveRes.json();
-                res.status(liveRes.status).json(liveData);
+            finally {
+                clearTimeout(timer);
             }
+        };
+        try {
+            const nextRes = await doFetch(`${webBase}${pathname}`);
+            const data = await nextRes.json();
+            res.status(nextRes.status).json(data);
         }
-        catch (err) {
-            res.status(500).json({ error: err.message || 'Failed to send OTP' });
+        catch {
+            if (env_1.IS_PRODUCTION && !webBase.includes('mitrulu.in')) {
+                try {
+                    const liveRes = await doFetch(`https://www.mitrulu.in${pathname}`);
+                    const liveData = await liveRes.json();
+                    res.status(liveRes.status).json(liveData);
+                    return;
+                }
+                catch { }
+            }
+            res.status(502).json({ error: fallbackError });
         }
     }
+    async sendOtp(req, res) {
+        await this.proxyWebAuth(req, res, '/api/auth/send-otp', 'Failed to send OTP');
+    }
     async verifyOtp(req, res) {
-        try {
-            const webBase = process.env.NEXTAUTH_URL || 'http://localhost:3000';
-            try {
-                const nextRes = await fetch(`${webBase}/api/auth/verify-otp`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                        ...(req.headers['x-mitrulu-client'] ? { 'x-mitrulu-client': String(req.headers['x-mitrulu-client']) } : {}),
-                    },
-                    body: JSON.stringify(req.body),
-                });
-                const data = await nextRes.json();
-                res.status(nextRes.status).json(data);
-                return;
-            }
-            catch {
-                const liveRes = await fetch('https://www.mitrulu.in/api/auth/verify-otp', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                    },
-                    body: JSON.stringify(req.body),
-                });
-                const liveData = await liveRes.json();
-                res.status(liveRes.status).json(liveData);
-            }
-        }
-        catch (err) {
-            res.status(500).json({ error: err.message || 'Failed to verify OTP' });
-        }
+        await this.proxyWebAuth(req, res, '/api/auth/verify-otp', 'Failed to verify OTP');
     }
 }
 exports.AuthController = AuthController;

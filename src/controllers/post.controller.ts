@@ -4,6 +4,118 @@ import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import PostModel from '../models/post.model';
 import UserModel from '../models/user.model';
 
+function parseBoundedInt(raw: any, fallback: number, max: number): number {
+  const parsed = parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, max);
+}
+
+function serializePostForViewer(p: any, currentUserId?: string, allSeenIds: string[] = []) {
+  const author = p.author || {};
+  const authorId = author._id ? author._id.toString() : String(p.author || 'unknown');
+  const isLikedByMe = currentUserId
+    ? (p.likes || []).some((id: any) => id.toString() === currentUserId)
+    : false;
+  const isSavedByMe = currentUserId
+    ? (p.saves || []).some((id: any) => id.toString() === currentUserId)
+    : false;
+
+  const isAuthorFriend =
+    currentUserId && Array.isArray(author.friends)
+      ? author.friends.some((f: any) => f.toString() === currentUserId)
+      : false;
+  const isAuthorFollowed =
+    currentUserId && Array.isArray(author.followers)
+      ? author.followers.some((f: any) => f.toString() === currentUserId)
+      : false;
+
+  const mediaUrlsList: string[] =
+    Array.isArray(p.mediaUrls) && p.mediaUrls.length > 0
+      ? p.mediaUrls
+      : p.mediaUrl
+      ? [p.mediaUrl]
+      : [];
+
+  const isPremium = Boolean(p.isPremium);
+  const coinsRequired = Number(p.coinsRequired) || 0;
+  const previewMediaUrl = p.previewMediaUrl || '';
+  const isAuthor = Boolean(currentUserId && authorId === currentUserId);
+  const isUnlockedByMe = currentUserId
+    ? (p.unlockedBy || []).some((id: any) => id.toString() === currentUserId)
+    : false;
+  const isUnlocked = !isPremium || isAuthor || isUnlockedByMe;
+
+  return {
+    id: p._id.toString(),
+    author: {
+      id: authorId,
+      name: author.name || 'Telugu Mitrudu',
+      teluguName: author.teluguName || 'తెలుగు మిత్రుడు',
+      handle: author.mitraId || author.handle || 'mitrudu',
+      avatar: author.avatar || '',
+      bio: author.bio || '',
+      location: author.location || p.location || 'హైదరాబాద్',
+      isVerified: Boolean(author.isVerified),
+      friendsCount: author.friends ? author.friends.length : 0,
+      friendStatus: isAuthorFriend || isAuthorFollowed ? 'friends' : 'none',
+      isFollowing: isAuthorFriend || isAuthorFollowed,
+      isShielded: Boolean(author.isShielded),
+      isOnline: true,
+      interests: author.interests || ['tollywood', 'memes'],
+    },
+    type: p.type || 'image',
+    mediaUrl: isUnlocked ? (mediaUrlsList[0] || p.mediaUrl || '') : (previewMediaUrl || ''),
+    mediaUrls: isUnlocked ? mediaUrlsList : (previewMediaUrl ? [previewMediaUrl] : []),
+    aspectRatio: p.aspectRatio || '1:1',
+    thumbnailUrl: p.thumbnailUrl || (isUnlocked ? (mediaUrlsList[0] || p.mediaUrl || '') : previewMediaUrl),
+    caption: p.caption || '',
+    teluguCaption: p.teluguCaption || p.caption || '',
+    category: p.category || 'tollywood',
+    location: p.location || 'హైదరాబాద్',
+    tags: p.tags || ['Mitrulu'],
+    likesCount: p.likes ? p.likes.length : 0,
+    commentsCount: p.comments ? p.comments.length : 0,
+    sharesCount: p.sharesCount || 0,
+    savesCount: p.saves ? p.saves.length : 0,
+    viewsCount: p.viewsCount || 1,
+    createdAt: new Date(p.createdAt).toISOString(),
+    timestampMs: new Date(p.createdAt).getTime(),
+    audioTrack: p.audioTrack,
+    isLiked: isLikedByMe,
+    isSaved: isSavedByMe,
+    isSeen: allSeenIds.includes(p._id.toString()),
+    isPremium,
+    coinsRequired,
+    previewMediaUrl,
+    isUnlocked,
+    totalCoinsEarned: isAuthor ? (p.totalCoinsEarned || 0) : 0,
+    comments: (p.comments || []).map((c: any, cIdx: number) => ({
+      id: c._id ? c._id.toString() : `c_${p._id?.toString() || 'p'}_${cIdx}`,
+      author: {
+        id: c.user ? c.user.toString() : 'unknown',
+        name: c.userName || 'Mitrudu',
+        teluguName: c.userTeluguName || c.userName || 'మిత్రుడు',
+        handle: c.userMitraId || 'mitrudu',
+        avatar: c.userAvatar || '',
+      },
+      text: c.text,
+      createdAt: new Date(c.createdAt).toISOString(),
+      replies: (c.replies || []).map((r: any, rIdx: number) => ({
+        id: r._id ? r._id.toString() : `r_${cIdx}_${rIdx}`,
+        author: {
+          id: r.user ? r.user.toString() : 'unknown',
+          name: r.userName || 'Mitrudu',
+          teluguName: r.userTeluguName || r.userName || 'మిత్రుడు',
+          handle: r.userMitraId || 'mitrudu',
+          avatar: r.userAvatar || '',
+        },
+        text: r.text,
+        createdAt: new Date(r.createdAt).toISOString(),
+      })),
+    })),
+  };
+}
+
 export class PostController {
   async getPosts(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
@@ -43,10 +155,8 @@ export class PostController {
         filter.type = 'video';
       }
 
-      const pageParam = req.query.page as string;
-      const limitParam = req.query.limit as string;
-      const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : 1;
-      const limit = limitParam ? Math.max(1, parseInt(limitParam, 10)) : 60;
+      const page = parseBoundedInt(req.query.page, 1, 10_000);
+      const limit = parseBoundedInt(req.query.limit, 60, 100);
       const skip = (page - 1) * limit;
 
       const rawPosts: any[] = await PostModel.find(filter)
@@ -72,111 +182,7 @@ export class PostController {
         return true;
       });
 
-      const posts = visiblePosts.map((p: any) => {
-        const author = p.author || {};
-        const authorId = author._id ? author._id.toString() : 'unknown';
-        const isLikedByMe = currentUserId
-          ? (p.likes || []).some((id: any) => id.toString() === currentUserId)
-          : false;
-        const isSavedByMe = currentUserId
-          ? (p.saves || []).some((id: any) => id.toString() === currentUserId)
-          : false;
-
-        const isAuthorFriend = currentUserId && Array.isArray(author.friends)
-          ? author.friends.some((f: any) => f.toString() === currentUserId)
-          : false;
-        const isAuthorFollowed = currentUserId && Array.isArray(author.followers)
-          ? author.followers.some((f: any) => f.toString() === currentUserId)
-          : false;
-
-        const mediaUrlsList: string[] =
-          Array.isArray(p.mediaUrls) && p.mediaUrls.length > 0
-            ? p.mediaUrls
-            : p.mediaUrl
-            ? [p.mediaUrl]
-            : [];
-
-        const isPremium = Boolean(p.isPremium);
-        const coinsRequired = Number(p.coinsRequired) || 0;
-        const previewMediaUrl = p.previewMediaUrl || '';
-        const isAuthor = currentUserId && authorId === currentUserId;
-        const isUnlockedByMe = currentUserId
-          ? (p.unlockedBy || []).some((id: any) => id.toString() === currentUserId)
-          : false;
-        const isUnlocked = !isPremium || isAuthor || isUnlockedByMe;
-
-        return {
-          id: p._id.toString(),
-          author: {
-            id: authorId,
-            name: author.name || 'Telugu Mitrudu',
-            teluguName: author.teluguName || 'తెలుగు మిత్రుడు',
-            handle: author.mitraId || author.handle || 'mitrudu',
-            avatar:
-              author.avatar ||
-              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-            bio: author.bio || '',
-            location: author.location || p.location || 'హైదరాబాద్',
-            isVerified: Boolean(author.isVerified),
-            friendsCount: author.friends ? author.friends.length : 0,
-            friendStatus: isAuthorFriend || isAuthorFollowed ? 'friends' : 'none',
-            isFollowing: isAuthorFriend || isAuthorFollowed,
-            isShielded: Boolean(author.isShielded),
-            isOnline: true,
-            interests: author.interests || ['tollywood', 'memes'],
-          },
-          type: p.type || 'image',
-          mediaUrl: isUnlocked ? (mediaUrlsList[0] || p.mediaUrl || '') : (previewMediaUrl || mediaUrlsList[0] || p.mediaUrl || ''),
-          mediaUrls: isUnlocked ? mediaUrlsList : (previewMediaUrl ? [previewMediaUrl] : mediaUrlsList),
-          aspectRatio: p.aspectRatio || '1:1',
-          thumbnailUrl: p.thumbnailUrl || mediaUrlsList[0] || p.mediaUrl || '',
-          caption: p.caption || '',
-          teluguCaption: p.teluguCaption || p.caption || '',
-          category: p.category || 'tollywood',
-          location: p.location || 'హైదరాబాద్',
-          tags: p.tags || ['Mitrulu'],
-          likesCount: p.likes ? p.likes.length : 0,
-          commentsCount: p.comments ? p.comments.length : 0,
-          sharesCount: p.sharesCount || 0,
-          savesCount: p.saves ? p.saves.length : 0,
-          viewsCount: p.viewsCount || 1,
-          createdAt: new Date(p.createdAt).toISOString(),
-          timestampMs: new Date(p.createdAt).getTime(),
-          audioTrack: p.audioTrack,
-          isLiked: isLikedByMe,
-          isSaved: isSavedByMe,
-          isSeen: allSeenIds.includes(p._id.toString()),
-          isPremium,
-          coinsRequired,
-          previewMediaUrl,
-          isUnlocked,
-          totalCoinsEarned: p.totalCoinsEarned || 0,
-          comments: (p.comments || []).map((c: any, cIdx: number) => ({
-            id: c._id ? c._id.toString() : `c_${p._id?.toString() || 'p'}_${cIdx}`,
-            author: {
-              id: c.user ? c.user.toString() : 'unknown',
-              name: c.userName || 'Mitrudu',
-              teluguName: c.userTeluguName || c.userName || 'మిత్రుడు',
-              handle: c.userMitraId || 'mitrudu',
-              avatar: c.userAvatar || '',
-            },
-            text: c.text,
-            createdAt: new Date(c.createdAt).toISOString(),
-            replies: (c.replies || []).map((r: any, rIdx: number) => ({
-              id: r._id ? r._id.toString() : `r_${cIdx}_${rIdx}`,
-              author: {
-                id: r.user ? r.user.toString() : 'unknown',
-                name: r.userName || 'Mitrudu',
-                teluguName: r.userTeluguName || r.userName || 'మిత్రుడు',
-                handle: r.userMitraId || 'mitrudu',
-                avatar: r.userAvatar || '',
-              },
-              text: r.text,
-              createdAt: new Date(r.createdAt).toISOString(),
-            })),
-          })),
-        };
-      });
+      const posts = visiblePosts.map((p: any) => serializePostForViewer(p, currentUserId, allSeenIds));
 
       res.json({ success: true, posts });
     } catch (err: any) {
@@ -188,7 +194,7 @@ export class PostController {
   async createPost(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'దయచేసి లాగిన్ అవ్వండి (Authentication required)' });
         return;
       }
@@ -213,19 +219,25 @@ export class PostController {
         return;
       }
 
+      const parsedCoins = Number(coinsRequired ?? 0);
+      if (!Number.isInteger(parsedCoins) || parsedCoins < 0 || parsedCoins > 50_000) {
+        res.status(400).json({ error: 'coinsRequired must be an integer between 0 and 50000' });
+        return;
+      }
+
       const post = await PostModel.create({
         author: new mongoose.Types.ObjectId(currentUserId),
         mediaUrl: mediaUrl || (Array.isArray(mediaUrls) ? mediaUrls[0] : ''),
         mediaUrls: Array.isArray(mediaUrls) ? mediaUrls : mediaUrl ? [mediaUrl] : [],
-        type,
+        type: type === 'video' ? 'video' : 'image',
         caption: caption.trim(),
         teluguCaption: teluguCaption?.trim() || caption.trim(),
         category,
         location,
         tags: Array.isArray(tags) ? tags : [],
-        aspectRatio,
-        isPremium: Boolean(isPremium),
-        coinsRequired: Number(coinsRequired) || 0,
+        aspectRatio: aspectRatio === '3:4' || aspectRatio === '9:16' ? aspectRatio : '1:1',
+        isPremium: Boolean(isPremium && parsedCoins > 0),
+        coinsRequired: Boolean(isPremium) ? parsedCoins : 0,
         previewMediaUrl: previewMediaUrl || '',
         likes: [],
         comments: [],
@@ -247,21 +259,35 @@ export class PostController {
   async getPostById(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      const currentUserId = req.userId;
       if (!mongoose.Types.ObjectId.isValid(id)) {
         res.status(400).json({ error: 'Invalid post ID' });
         return;
       }
 
-      const post: any = await PostModel.findById(id)
-        .populate('author', 'name teluguName handle mitraId avatar location isVerified')
+      const rawPost: any = await PostModel.findById(id)
+        .populate('author', 'name teluguName handle mitraId avatar location isVerified friends followers following isShielded scheduledDeletionAt moderationStatus')
         .lean();
 
-      if (!post) {
+      if (!rawPost || rawPost.isModerationHidden || rawPost.moderationStatus === 'hidden_pending_review' || rawPost.moderationStatus === 'removed') {
         res.status(404).json({ error: 'Post not found' });
         return;
       }
 
-      res.json({ success: true, post });
+      const author = rawPost.author;
+      if (author) {
+        if (author.moderationStatus === 'banned') {
+          res.status(404).json({ error: 'Post not found' });
+          return;
+        }
+        const isAuthor = Boolean(currentUserId && author._id?.toString() === currentUserId);
+        if ((author.scheduledDeletionAt || author.isShielded) && !isAuthor) {
+          res.status(403).json({ error: 'Access denied' });
+          return;
+        }
+      }
+
+      res.json({ success: true, post: serializePostForViewer(rawPost, currentUserId) });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -270,12 +296,16 @@ export class PostController {
   async toggleLike(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid post ID' });
+        return;
+      }
       const post = await PostModel.findById(id);
       if (!post) {
         res.status(404).json({ error: 'Post not found' });
@@ -301,12 +331,16 @@ export class PostController {
   async addComment(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid post ID' });
+        return;
+      }
       const { text, parentCommentId } = req.body;
       if (!text?.trim()) {
         res.status(400).json({ error: 'Comment text is required' });
@@ -319,7 +353,9 @@ export class PostController {
         return;
       }
 
-      const user: any = await UserModel.findById(currentUserId).lean();
+      const user: any = await UserModel.findById(currentUserId)
+        .select('name teluguName handle mitraId avatar')
+        .lean();
       const uObjId = new mongoose.Types.ObjectId(currentUserId);
 
       if (parentCommentId) {
@@ -359,12 +395,16 @@ export class PostController {
   async toggleSave(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid post ID' });
+        return;
+      }
       const post = await PostModel.findById(id);
       if (!post) {
         res.status(404).json({ error: 'Post not found' });
@@ -390,37 +430,74 @@ export class PostController {
   async unlockPost(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
-      const post = await PostModel.findById(id);
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid post ID' });
+        return;
+      }
+
+      const post = await PostModel.findById(id).select('coinsRequired unlockedBy author').lean();
       if (!post) {
         res.status(404).json({ error: 'Post not found' });
         return;
       }
 
-      const coinsNeeded = post.coinsRequired || 0;
-      const user: any = await UserModel.findById(currentUserId);
-      if (!user || (user.coins || 0) < coinsNeeded) {
+      const uObjId = new mongoose.Types.ObjectId(currentUserId);
+      const alreadyUnlocked =
+        String(post.author) === currentUserId ||
+        (Array.isArray(post.unlockedBy) && post.unlockedBy.some((u: any) => u.toString() === currentUserId));
+
+      if (alreadyUnlocked) {
+        const dbUser: any = await UserModel.findById(currentUserId).select('coins').lean();
+        res.json({ success: true, isUnlocked: true, remainingCoins: dbUser?.coins ?? 0 });
+        return;
+      }
+
+      const coinsNeeded = Number(post.coinsRequired ?? 0);
+      if (!Number.isInteger(coinsNeeded) || coinsNeeded <= 0) {
+        res.status(400).json({ error: 'Invalid post unlock cost' });
+        return;
+      }
+
+      // 1. Atomic conditional debit from buyer
+      const debitedUser: any = await UserModel.findOneAndUpdate(
+        { _id: uObjId, coins: { $gte: coinsNeeded } },
+        { $inc: { coins: -coinsNeeded } },
+        { new: true }
+      ).select('coins');
+
+      if (!debitedUser) {
         res.status(400).json({ error: 'నాణేలు సరిపోవు (Insufficient coins)' });
         return;
       }
 
-      user.coins = (user.coins || 0) - coinsNeeded;
-      await user.save();
+      // 2. Atomic guard so concurrent unlock requests cannot double-charge
+      const unlockedPost = await PostModel.findOneAndUpdate(
+        { _id: post._id, unlockedBy: { $ne: uObjId } },
+        {
+          $addToSet: { unlockedBy: uObjId },
+          $inc: { totalCoinsEarned: coinsNeeded },
+        },
+        { new: true }
+      );
 
-      post.unlockedBy = post.unlockedBy || [];
-      const uObjId = new mongoose.Types.ObjectId(currentUserId);
-      if (!post.unlockedBy.some((u) => u.toString() === currentUserId)) {
-        post.unlockedBy.push(uObjId);
-        post.totalCoinsEarned = (post.totalCoinsEarned || 0) + coinsNeeded;
-        await post.save();
+      if (!unlockedPost) {
+        // Another concurrent request already unlocked it -> refund buyer cleanly
+        const refunded: any = await UserModel.findByIdAndUpdate(
+          uObjId,
+          { $inc: { coins: coinsNeeded } },
+          { new: true }
+        ).select('coins');
+        res.json({ success: true, isUnlocked: true, remainingCoins: refunded?.coins ?? debitedUser.coins });
+        return;
       }
 
-      res.json({ success: true, isUnlocked: true, remainingCoins: user.coins });
+      res.json({ success: true, isUnlocked: true, remainingCoins: debitedUser.coins });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -450,8 +527,17 @@ export class PostController {
         return;
       }
 
+      const cleanIds = Array.from(
+        new Set(postIds.filter((p) => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim()))
+      ).slice(0, 50);
+
+      if (cleanIds.length === 0) {
+        res.json({ success: true });
+        return;
+      }
+
       await UserModel.findByIdAndUpdate(currentUserId, {
-        $addToSet: { seenPostIds: { $each: postIds } },
+        $push: { seenPostIds: { $each: cleanIds, $slice: -200 } },
       });
 
       res.json({ success: true });

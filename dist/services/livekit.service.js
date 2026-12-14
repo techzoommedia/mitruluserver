@@ -7,42 +7,43 @@ class LiveKitService {
     roomService;
     cachedCounts = new Map();
     lastFetchTime = 0;
-    isFetching = false;
+    inFlightFetch = null;
     constructor() {
         this.roomService = new livekit_server_sdk_1.RoomServiceClient(env_1.LIVEKIT_HTTP_URL, env_1.LIVEKIT_API_KEY, env_1.LIVEKIT_API_SECRET);
     }
     /**
-     * Resilient participant counts query from LiveKit Cloud with ultra-fast 2.5s in-memory caching
-     * and in-flight deduplication to keep live counts updated within seconds.
+     * Resilient participant counts query from LiveKit Cloud with 2.5s in-memory caching
+     * and shared in-flight promise deduplication so concurrent cold callers await the real result.
      */
     async getRoomParticipantCounts(force = false) {
         const now = Date.now();
-        // Cache counts for 2.5 seconds (was 20s) to keep live numbers quickly updating
         if (!force && now - this.lastFetchTime < 2500 && this.cachedCounts.size > 0) {
             return this.cachedCounts;
         }
-        if (this.isFetching) {
-            return this.cachedCounts;
+        if (this.inFlightFetch) {
+            return this.inFlightFetch;
         }
-        this.isFetching = true;
-        try {
-            const listPromise = this.roomService.listRooms();
-            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('LiveKit timeout')), 3500));
-            const rooms = await Promise.race([listPromise, timeoutPromise]);
-            const newCounts = new Map();
-            for (const room of rooms) {
-                newCounts.set(room.name, room.numParticipants);
+        this.inFlightFetch = (async () => {
+            try {
+                const listPromise = this.roomService.listRooms();
+                const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('LiveKit timeout')), 3500));
+                const rooms = await Promise.race([listPromise, timeoutPromise]);
+                const newCounts = new Map();
+                for (const room of rooms) {
+                    newCounts.set(room.name, room.numParticipants);
+                }
+                this.cachedCounts = newCounts;
+                this.lastFetchTime = Date.now();
             }
-            this.cachedCounts = newCounts;
-            this.lastFetchTime = now;
-        }
-        catch {
-            // Return previous cached counts silently without crashing or logging noise
-        }
-        finally {
-            this.isFetching = false;
-        }
-        return this.cachedCounts;
+            catch {
+                // Return previous cached counts silently without crashing or logging noise
+            }
+            finally {
+                this.inFlightFetch = null;
+            }
+            return this.cachedCounts;
+        })();
+        return this.inFlightFetch;
     }
     /**
      * Generates a 2-hour LiveKit JWT AccessToken for 1-on-1 calls.

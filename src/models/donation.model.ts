@@ -73,6 +73,10 @@ export const DonationSchema = new Schema<IDonation>(
   { collection: 'donations', timestamps: true }
 );
 
+DonationSchema.index({ institutionId: 1, paymentStatus: 1, createdAt: -1 });
+DonationSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
+DonationSchema.index({ razorpayOrderId: 1 }, { sparse: true });
+
 export const DonationModel: mongoose.Model<IDonation> =
   (mongoose.models.Donation as mongoose.Model<IDonation>) ||
   mongoose.model<IDonation>('Donation', DonationSchema);

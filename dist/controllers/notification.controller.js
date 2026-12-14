@@ -60,11 +60,16 @@ class NotificationController {
                 return;
             }
             const { notificationId } = req.body;
+            const recipientOid = new mongoose_1.default.Types.ObjectId(currentUserId);
             if (notificationId) {
-                await notification_model_1.default.findByIdAndUpdate(notificationId, { isRead: true });
+                if (!mongoose_1.default.Types.ObjectId.isValid(String(notificationId))) {
+                    res.status(400).json({ error: 'Invalid notificationId' });
+                    return;
+                }
+                await notification_model_1.default.findOneAndUpdate({ _id: new mongoose_1.default.Types.ObjectId(String(notificationId)), recipient: recipientOid }, { isRead: true });
             }
             else {
-                await notification_model_1.default.updateMany({ recipient: new mongoose_1.default.Types.ObjectId(currentUserId), isRead: false }, { isRead: true });
+                await notification_model_1.default.updateMany({ recipient: recipientOid, isRead: false }, { isRead: true });
             }
             res.json({ success: true });
         }
@@ -81,19 +86,37 @@ class NotificationController {
                 return;
             }
             if (currentUserId && mongoose_1.default.Types.ObjectId.isValid(currentUserId)) {
-                await user_model_1.default.findByIdAndUpdate(currentUserId, {
-                    $pull: { fcmTokens: { token } },
-                });
-                await user_model_1.default.findByIdAndUpdate(currentUserId, {
-                    $push: {
-                        fcmTokens: {
-                            token,
-                            platform,
-                            deviceName,
-                            updatedAt: new Date(),
+                const cleanPlatform = platform === 'android' || platform === 'ios' ? platform : 'web';
+                await user_model_1.default.findByIdAndUpdate(currentUserId, [
+                    {
+                        $set: {
+                            fcmTokens: {
+                                $slice: [
+                                    {
+                                        $concatArrays: [
+                                            {
+                                                $filter: {
+                                                    input: { $ifNull: ['$fcmTokens', []] },
+                                                    as: 't',
+                                                    cond: { $ne: ['$$t.token', String(token)] },
+                                                },
+                                            },
+                                            [
+                                                {
+                                                    token: String(token),
+                                                    platform: cleanPlatform,
+                                                    deviceName: deviceName ? String(deviceName).slice(0, 80) : undefined,
+                                                    updatedAt: new Date(),
+                                                },
+                                            ],
+                                        ],
+                                    },
+                                    -10,
+                                ],
+                            },
                         },
                     },
-                });
+                ]);
             }
             res.json({ success: true });
         }
@@ -103,29 +126,34 @@ class NotificationController {
     }
     async dispatchDmPush(req, res) {
         try {
+            const actorIdStr = req.userId;
+            if (!actorIdStr || !mongoose_1.default.Types.ObjectId.isValid(actorIdStr)) {
+                res.status(401).json({ success: false, error: 'Authentication required' });
+                return;
+            }
             const { targetUserId, title, teluguTitle, body, teluguBody, message, link, data } = req.body || {};
             if (!targetUserId) {
                 res.status(400).json({ success: false, error: 'targetUserId is required' });
                 return;
             }
-            const recipient = await (0, push_service_1.resolveRecipientUser)(String(targetUserId));
+            const [recipient, sender] = await Promise.all([
+                (0, push_service_1.resolveRecipientUser)(String(targetUserId)),
+                user_model_1.default.findById(actorIdStr).select('name teluguName handle mitraId avatar').lean(),
+            ]);
             if (!recipient?._id) {
                 res.json({ success: true, deliveredCount: 0, reason: 'user_not_found' });
                 return;
             }
             const recipientOid = new mongoose_1.default.Types.ObjectId(String(recipient._id));
-            const actorIdStr = req.userId || message?.senderId;
-            const actorOid = actorIdStr && mongoose_1.default.Types.ObjectId.isValid(String(actorIdStr))
-                ? new mongoose_1.default.Types.ObjectId(String(actorIdStr))
-                : undefined;
+            const actorOid = new mongoose_1.default.Types.ObjectId(actorIdStr);
             const messageId = message?.id ? String(message.id) : undefined;
-            const senderName = message?.senderName || 'Mitrudu';
-            const senderTeluguName = message?.senderTeluguName || senderName;
-            const senderHandle = message?.senderHandle || '';
-            const senderAvatar = message?.senderAvatar || '';
+            const senderName = sender?.name || 'Mitrudu';
+            const senderTeluguName = sender?.teluguName || senderName;
+            const senderHandle = sender?.mitraId || sender?.handle || '';
+            const senderAvatar = sender?.avatar || '';
             const rawBody = String(body || message?.text || 'You received a new message');
             const shortBody = rawBody.length > 80 ? `${rawBody.slice(0, 77)}...` : rawBody;
-            const resolvedTitle = title || (message?.senderName ? `💬 ${senderName}` : 'New Message');
+            const resolvedTitle = title || `💬 ${senderName}`;
             const resolvedTeluguTitle = teluguTitle || (senderTeluguName ? `${senderTeluguName} నుండి సందేశం` : resolvedTitle);
             const resolvedLink = link ||
                 (senderHandle || actorIdStr

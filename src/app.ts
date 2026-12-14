@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { ALLOWED_ORIGINS } from './config/env';
+import { isOriginAllowed } from './config/env';
 import routes from './routes';
 
 export function createApp(): express.Application {
@@ -10,15 +10,15 @@ export function createApp(): express.Application {
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes('*')) {
+        if (isOriginAllowed(origin)) {
           callback(null, true);
         } else {
-          callback(null, true); // Permissive for local development & pairing
+          callback(new Error(`Origin not allowed by CORS: ${origin}`));
         }
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-mitrulu-client', 'x-mitrulu-encrypt', 'x-mitrulu-userid', 'Accept'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-mitrulu-client', 'x-mitrulu-encrypt', 'Accept'],
     })
   );
 

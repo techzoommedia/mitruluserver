@@ -13,12 +13,6 @@ export function getAuthUserId(req: Request): string | null {
     }
   }
 
-  // Check header or query fallback for internal or client pairing
-  const customHeader = req.headers['x-mitrulu-userid'];
-  if (customHeader) {
-    return String(customHeader).trim();
-  }
-
   return null;
 }
 
@@ -50,8 +44,7 @@ export class MessageController {
 
   async sendMessage(req: Request, res: Response): Promise<void> {
     try {
-      const authId = getAuthUserId(req);
-      const senderId = authId || req.body.senderId;
+      const senderId = getAuthUserId(req);
 
       if (!senderId) {
         res.status(401).json({ error: 'Unauthorized: Authentication required' });

@@ -65,6 +65,9 @@ export const NowNewsSchema = new Schema<INowNews>(
   { collection: 'now_news', timestamps: true }
 );
 
+NowNewsSchema.index({ status: 1, createdAt: -1 });
+NowNewsSchema.index({ status: 1, category: 1, createdAt: -1 });
+
 export const NowNewsModel: mongoose.Model<INowNews> =
   (mongoose.models.NowNews as mongoose.Model<INowNews>) ||
   mongoose.model<INowNews>('NowNews', NowNewsSchema);

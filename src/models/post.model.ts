@@ -120,6 +120,11 @@ export const PostSchema = new Schema<IPost>(
   { collection: 'posts', timestamps: true }
 );
 
+PostSchema.index({ author: 1, createdAt: -1 });
+PostSchema.index({ moderationStatus: 1, isModerationHidden: 1, createdAt: -1 });
+PostSchema.index({ category: 1, createdAt: -1 });
+PostSchema.index({ type: 1, createdAt: -1 });
+
 export const PostModel: mongoose.Model<IPost> =
   (mongoose.models.Post as mongoose.Model<IPost>) || mongoose.model<IPost>('Post', PostSchema);
 

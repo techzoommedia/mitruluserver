@@ -111,7 +111,13 @@ exports.UserSchema = new mongoose_1.Schema({
     ],
     lastSeen: { type: Date, default: Date.now, index: true },
 }, { collection: 'users', timestamps: true });
-// High-performance compound indexes for Circle active users query
+// High-performance indexes for auth, profile lookups, social graph, moderation & Circle active users
+exports.UserSchema.index({ handle: 1 });
+exports.UserSchema.index({ email: 1 }, { sparse: true });
+exports.UserSchema.index({ moderationStatus: 1 });
+exports.UserSchema.index({ followers: 1 });
+exports.UserSchema.index({ following: 1 });
+exports.UserSchema.index({ scheduledDeletionAt: 1, moderationStatus: 1, createdAt: -1 });
 exports.UserSchema.index({ isCallActive: 1, callActiveAt: -1, callRating: -1 });
 exports.UserSchema.index({ isCallActive: 1, gender: 1 });
 exports.UserModel = mongoose_1.default.models.User || mongoose_1.default.model('User', exports.UserSchema);

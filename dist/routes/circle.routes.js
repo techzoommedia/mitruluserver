@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const circle_controller_1 = require("../controllers/circle.controller");
+const auth_middleware_1 = require("../middleware/auth.middleware");
 const socket_manager_1 = require("../sockets/socket.manager");
 const router = (0, express_1.Router)();
 // Public Circle routes
@@ -27,11 +28,12 @@ router.post(['/api/circle/call/start', '/api/circle/call/start/', '/circle/call/
 router.post(['/api/circle/call/timeout', '/api/circle/call/timeout/', '/circle/call/timeout', '/circle/call/timeout/'], (req, res) => circle_controller_1.circleController.timeoutCallHttp(req, res));
 router.get(['/api/circle/call/history', '/api/circle/call/history/', '/circle/call/history', '/circle/call/history/'], (req, res) => circle_controller_1.circleController.getCallHistory(req, res));
 router.post(['/api/circle/call/end', '/api/circle/call/end/', '/circle/call/end', '/circle/call/end/'], (req, res) => circle_controller_1.circleController.endCallHttp(req, res));
+router.post(['/api/circle/call/rate', '/api/circle/call/rate/', '/circle/call/rate', '/circle/call/rate/'], (req, res) => circle_controller_1.circleController.rateCallHttp(req, res));
 // Internal Next.js <-> Server notification routes
-router.post(['/api/internal/circle/sync-active', '/internal/circle/sync-active'], (req, res) => circle_controller_1.circleController.syncActive(req, res));
-router.post(['/api/internal/circle/notify-incoming-call', '/internal/circle/notify-incoming-call'], (req, res) => circle_controller_1.circleController.notifyIncomingCall(req, res));
-router.post(['/api/internal/circle/notify-call-response', '/internal/circle/notify-call-response'], (req, res) => circle_controller_1.circleController.notifyCallResponse(req, res));
-router.post(['/api/internal/circle/notify-call-end', '/internal/circle/notify-call-end'], (req, res) => circle_controller_1.circleController.notifyCallEnd(req, res));
-router.post(['/api/internal/circle/notify-rooms-changed', '/internal/circle/notify-rooms-changed'], (req, res) => circle_controller_1.circleController.notifyRoomsChanged(req, res));
-router.post(['/api/internal/circle/notify-room-action', '/internal/circle/notify-room-action'], (req, res) => circle_controller_1.circleController.notifyRoomAction(req, res));
+router.post(['/api/internal/circle/sync-active', '/internal/circle/sync-active'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.syncActive(req, res));
+router.post(['/api/internal/circle/notify-incoming-call', '/internal/circle/notify-incoming-call'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.notifyIncomingCall(req, res));
+router.post(['/api/internal/circle/notify-call-response', '/internal/circle/notify-call-response'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.notifyCallResponse(req, res));
+router.post(['/api/internal/circle/notify-call-end', '/internal/circle/notify-call-end'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.notifyCallEnd(req, res));
+router.post(['/api/internal/circle/notify-rooms-changed', '/internal/circle/notify-rooms-changed'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.notifyRoomsChanged(req, res));
+router.post(['/api/internal/circle/notify-room-action', '/internal/circle/notify-room-action'], auth_middleware_1.requireInternalSecret, (req, res) => circle_controller_1.circleController.notifyRoomAction(req, res));
 exports.default = router;

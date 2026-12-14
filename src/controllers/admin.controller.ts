@@ -1,31 +1,74 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
-import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import jwt from 'jsonwebtoken';
+import {
+  AuthenticatedRequest,
+  constantTimeEqual,
+  isAuthorizedAdminEmail,
+} from '../middleware/auth.middleware';
+import { ADMIN_EMAIL, ADMIN_SECRET, IS_PRODUCTION, JWT_SECRET } from '../config/env';
 import UserModel from '../models/user.model';
 import PostModel from '../models/post.model';
 import ReportModel from '../models/report.model';
 
-const SUPER_ADMIN_EMAIL = 'srikanthtelkalapally888@gmail.com';
-const ADMIN_SECRET = process.env.ADMIN_SECRET || 'mitrulu2026';
+const ADMIN_STATS_CACHE_TTL_MS = 30_000;
 
 export class AdminController {
+  private statsCache: { expiresAt: number; payload: any } | null = null;
+
   private isSuperAdmin(email?: string): boolean {
-    if (!email) return false;
-    return email.toLowerCase().trim() === SUPER_ADMIN_EMAIL.toLowerCase().trim();
+    return isAuthorizedAdminEmail(email);
+  }
+
+  private setAdminSessionCookie(res: Response, userId: string): void {
+    if (!JWT_SECRET) return;
+    const adminToken = jwt.sign({ userId, adminVerified: true }, JWT_SECRET, {
+      algorithm: 'HS256',
+      expiresIn: '12h',
+    });
+    res.cookie('mitrulu_admin_session', adminToken, {
+      httpOnly: true,
+      secure: IS_PRODUCTION,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 12 * 60 * 60 * 1000,
+    });
   }
 
   async checkAuth(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      let email = req.user?.email;
-      if (!email && req.userId) {
-        const user = await UserModel.findById(req.userId).select('email').lean();
-        email = user?.email;
+      if (!req.userId) {
+        res.status(401).json({ success: false, authorized: false, error: 'Authentication required' });
+        return;
       }
-      const isSuper = this.isSuperAdmin(email);
+
+      const dbUser: any = await UserModel.findById(req.userId)
+        .select('email name role isAdmin moderationStatus')
+        .lean();
+
+      if (!dbUser || dbUser.moderationStatus === 'banned') {
+        res.json({ success: true, authorized: false, user: null });
+        return;
+      }
+
+      const isAuthorized =
+        this.isSuperAdmin(dbUser.email) || Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
+
+      if (isAuthorized) {
+        this.setAdminSessionCookie(res, String(dbUser._id));
+      }
+
       res.json({
         success: true,
-        authorized: isSuper,
-        user: isSuper ? (req.user || { email, userId: req.userId }) : null,
+        authorized: isAuthorized,
+        user: isAuthorized
+          ? {
+              userId: String(dbUser._id),
+              email: dbUser.email,
+              name: dbUser.name,
+              role: 'admin',
+            }
+          : null,
       });
     } catch (error: any) {
       res.status(500).json({ success: false, authorized: false, error: error.message });
@@ -34,52 +77,92 @@ export class AdminController {
 
   async login(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const { passcode, email } = req.body;
-      let targetEmail = email || req.user?.email;
-      if (!targetEmail && req.userId) {
-        const user = await UserModel.findById(req.userId).select('email').lean();
-        targetEmail = user?.email;
-      }
-
-      // If user is verified super admin (by authenticated token/email), grant access directly
-      if (targetEmail && this.isSuperAdmin(targetEmail)) {
-        res.json({
-          success: true,
-          authorized: true,
-          message: 'అడ్మిన్ ప్రమాణీకరణ విజయవంతమైంది (Admin authorized)',
+      if (!req.userId) {
+        res.status(401).json({
+          success: false,
+          authorized: false,
+          error: 'లాగిన్ అవ్వండి (Authentication required).',
         });
         return;
       }
 
-      if (passcode && passcode === ADMIN_SECRET) {
-        res.json({
-          success: true,
-          authorized: true,
-          message: 'అడ్మిన్ ప్రమాణీకరణ విజయవంతమైంది (Admin authorized)',
+      const { passcode } = req.body || {};
+      const dbUser: any = await UserModel.findById(req.userId)
+        .select('email name role isAdmin moderationStatus')
+        .lean();
+
+      if (!dbUser || dbUser.moderationStatus === 'banned') {
+        res.status(403).json({
+          success: false,
+          authorized: false,
+          error: 'యాక్సెస్ తిరస్కరించబడింది (Account not authorized).',
         });
         return;
       }
 
-      res.status(401).json({
-        success: false,
-        authorized: false,
-        error: 'చెల్లని అడ్మిన్ పాస్‌వర్డ్ లేదా ఖాతా (Invalid passkey or unauthorized account).',
+      const isSuperAdmin = this.isSuperAdmin(dbUser.email);
+      const isRoleAdmin = Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
+      if (!isSuperAdmin && !isRoleAdmin) {
+        res.status(403).json({
+          success: false,
+          authorized: false,
+          error: 'యాక్సెస్ తిరస్కరించబడింది: అడ్మిన్ అనుమతి లేదు (Administrator privileges required).',
+        });
+        return;
+      }
+
+      const cleanPasscode = typeof passcode === 'string' ? passcode.trim() : '';
+      if (ADMIN_SECRET && (!cleanPasscode || !constantTimeEqual(cleanPasscode, ADMIN_SECRET))) {
+        res.status(401).json({
+          success: false,
+          authorized: false,
+          error: 'చెల్లని అడ్మిన్ పాస్‌వర్డ్ (Invalid passkey).',
+        });
+        return;
+      }
+
+      if (!ADMIN_SECRET && !isSuperAdmin) {
+        res.status(503).json({
+          success: false,
+          authorized: false,
+          error: 'Admin passkey verification is not configured on server.',
+        });
+        return;
+      }
+
+      this.setAdminSessionCookie(res, String(dbUser._id));
+      res.json({
+        success: true,
+        authorized: true,
+        message: 'అడ్మిన్ ప్రమాణీకరణ విజయవంతమైంది (Admin authorized)',
       });
     } catch (error: any) {
       res.status(500).json({ success: false, authorized: false, error: error.message });
     }
   }
 
-  async logout(req: AuthenticatedRequest, res: Response): Promise<void> {
+  async logout(_req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      res.clearCookie('mitrulu_admin_session', {
+        httpOnly: true,
+        secure: IS_PRODUCTION,
+        sameSite: 'lax',
+        path: '/',
+      });
       res.json({ success: true, authorized: false, message: 'Logged out' });
     } catch (error: any) {
       res.status(500).json({ success: false, error: error.message });
     }
   }
 
-  async getStats(req: AuthenticatedRequest, res: Response): Promise<void> {
+  async getStats(_req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      const now = Date.now();
+      if (this.statsCache && now < this.statsCache.expiresAt) {
+        res.json(this.statsCache.payload);
+        return;
+      }
+
       const [
         totalUsers,
         verifiedUsers,
@@ -98,7 +181,7 @@ export class AdminController {
           { $group: { _id: null, totalCirculating: { $sum: '$coins' } } },
         ]),
         UserModel.find()
-          .select('-passwordHash')
+          .select('name teluguName handle mitraId email avatar isVerified createdAt')
           .sort({ createdAt: -1 })
           .limit(5)
           .lean(),
@@ -106,7 +189,7 @@ export class AdminController {
 
       const circulatingCoins = coinAggregation[0]?.totalCirculating || 0;
 
-      res.json({
+      const payload = {
         success: true,
         stats: {
           totalUsers,
@@ -134,7 +217,10 @@ export class AdminController {
           isVerified: Boolean(u.isVerified),
           createdAt: u.createdAt || new Date().toISOString(),
         })),
-      });
+      };
+
+      this.statsCache = { expiresAt: now + ADMIN_STATS_CACHE_TTL_MS, payload };
+      res.json(payload);
     } catch (error: any) {
       console.error('Error in getStats:', error);
       res.status(500).json({ error: error.message || 'Failed to fetch admin stats' });
@@ -148,31 +234,37 @@ export class AdminController {
       const search = (req.query.search as string || req.query.q as string || '').trim();
       const filterParam = (req.query.filter as string || 'all').trim();
 
-      const filter: any = {};
+      const conditions: any[] = [];
       if (search) {
         const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        filter.$or = [
-          { name: regex },
-          { email: regex },
-          { handle: regex },
-          { mitraId: regex },
-        ];
+        conditions.push({
+          $or: [
+            { name: regex },
+            { email: regex },
+            { handle: regex },
+            { mitraId: regex },
+          ],
+        });
       }
 
       if (filterParam === 'verified') {
-        filter.isVerified = true;
+        conditions.push({ isVerified: true });
       } else if (filterParam === 'unverified') {
-        filter.isVerified = { $ne: true };
+        conditions.push({ isVerified: { $ne: true } });
       } else if (filterParam === 'admins') {
-        filter.$or = [
-          { email: SUPER_ADMIN_EMAIL },
-          { role: 'admin' },
-          { isAdmin: true },
-        ];
+        conditions.push({
+          $or: [
+            ...(ADMIN_EMAIL ? [{ email: ADMIN_EMAIL }] : []),
+            { role: 'admin' },
+            { isAdmin: true },
+          ],
+        });
       }
 
+      const filter: any = conditions.length > 0 ? { $and: conditions } : {};
+
       const users = await UserModel.find(filter)
-        .select('-passwordHash')
+        .select('-passwordHash -coinHistory -fcmTokens')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
@@ -195,8 +287,8 @@ export class AdminController {
           coins: u.coins ?? 0,
           earnedCoins: u.earnedCoins ?? (u.coins ?? 0),
           coinsWithdrawn: u.coinsWithdrawn ?? 0,
-          role: u.role || (u.email?.toLowerCase() === SUPER_ADMIN_EMAIL ? 'admin' : 'user'),
-          isAdmin: Boolean(u.isAdmin || (u.email?.toLowerCase() === SUPER_ADMIN_EMAIL)),
+          role: u.role || (this.isSuperAdmin(u.email) ? 'admin' : 'user'),
+          isAdmin: Boolean(u.isAdmin || this.isSuperAdmin(u.email)),
           followersCount: Array.isArray(u.followers) ? u.followers.length : 0,
           followingCount: Array.isArray(u.following) ? u.following.length : 0,
           friendsCount: Array.isArray(u.friends) ? u.friends.length : 0,
@@ -257,14 +349,29 @@ export class AdminController {
   async getUserCoinHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const userId = (req.query.userId as string) || '';
-      if (!userId) {
-        res.status(400).json({ error: 'userId is required' });
+      if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+        res.status(400).json({ error: 'Valid userId is required' });
         return;
       }
-      const user = await UserModel.findById(userId).select('-passwordHash').lean();
+      const user: any = await UserModel.findById(userId)
+        .select('name teluguName handle mitraId coins earnedCoins coinHistory')
+        .lean();
       if (!user) {
         res.status(404).json({ error: 'User not found' });
         return;
+      }
+
+      const rawHistory = Array.isArray(user.coinHistory) ? user.coinHistory : [];
+      const sortedHistory = [...rawHistory].sort(
+        (a: any, b: any) =>
+          new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+      );
+      let totalCredited = 0;
+      let totalDebited = 0;
+      for (const tx of sortedHistory) {
+        const amt = Number(tx?.amount) || 0;
+        if (tx?.type === 'credit') totalCredited += amt;
+        else if (tx?.type === 'debit') totalDebited += amt;
       }
 
       res.json({
@@ -273,16 +380,16 @@ export class AdminController {
           id: user._id.toString(),
           name: user.name,
           teluguName: user.teluguName,
-          handle: user.handle,
+          handle: user.mitraId || user.handle,
           coins: user.coins ?? 0,
           earnedCoins: user.earnedCoins ?? 0,
         },
-        history: [],
+        history: sortedHistory,
         stats: {
           currentBalance: user.coins ?? 0,
-          totalCredited: user.earnedCoins ?? user.coins ?? 0,
-          totalDebited: 0,
-          transactionCount: 0,
+          totalCredited,
+          totalDebited,
+          transactionCount: sortedHistory.length,
         },
       });
     } catch (error: any) {
@@ -310,7 +417,7 @@ export class AdminController {
       }
 
       const posts = await PostModel.find(filter)
-        .populate('authorId', '_id name teluguName handle avatar isVerified')
+        .populate('author', '_id name teluguName handle mitraId avatar isVerified')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
@@ -323,12 +430,12 @@ export class AdminController {
         posts: posts.map((p: any) => ({
           id: p._id.toString(),
           author: {
-            id: p.authorId?._id?.toString() || '',
-            name: p.authorId?.name || '',
-            teluguName: p.authorId?.teluguName || '',
-            handle: p.authorId?.handle || '',
-            avatar: p.authorId?.avatar || '',
-            isVerified: Boolean(p.authorId?.isVerified),
+            id: p.author?._id?.toString() || '',
+            name: p.author?.name || '',
+            teluguName: p.author?.teluguName || '',
+            handle: p.author?.mitraId || p.author?.handle || '',
+            avatar: p.author?.avatar || '',
+            isVerified: Boolean(p.author?.isVerified),
           },
           type: p.type || 'image',
           mediaUrl: p.mediaUrl || '',
@@ -338,8 +445,8 @@ export class AdminController {
           teluguCaption: p.teluguCaption || '',
           category: p.category || 'general',
           location: p.location || '',
-          likesCount: p.likesCount ?? 0,
-          commentsCount: p.commentsCount ?? 0,
+          likesCount: Array.isArray(p.likes) ? p.likes.length : (p.likesCount ?? 0),
+          commentsCount: Array.isArray(p.comments) ? p.comments.length : (p.commentsCount ?? 0),
           viewsCount: p.viewsCount ?? 0,
           createdAt: p.createdAt || new Date().toISOString(),
         })),
@@ -375,16 +482,69 @@ export class AdminController {
 
   async getPayouts(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+      const [usersWithPayouts, eligibleDocs]: [any[], any[]] = await Promise.all([
+        UserModel.find({ 'payoutRequests.0': { $exists: true } })
+          .select('name teluguName handle mitraId avatar payoutRequests')
+          .lean(),
+        UserModel.find({ earnedCoins: { $gte: 100_000 } })
+          .select('name teluguName handle mitraId avatar coins earnedCoins')
+          .sort({ earnedCoins: -1 })
+          .limit(50)
+          .lean(),
+      ]);
+
+      const allPayouts: any[] = [];
+      for (const u of usersWithPayouts) {
+        const uid = String(u._id);
+        const list = Array.isArray(u.payoutRequests) ? u.payoutRequests : [];
+        for (const p of list) {
+          allPayouts.push({
+            id: p._id ? String(p._id) : `${uid}_${new Date(p.requestedAt || 0).getTime()}`,
+            userId: uid,
+            userName: u.name || u.teluguName || 'Creator',
+            userTeluguName: u.teluguName || u.name || 'Creator',
+            userHandle: u.mitraId || u.handle || '',
+            userAvatar: u.avatar || '',
+            amountCoins: p.amountCoins ?? 0,
+            amountRupees: p.amountRupees ?? 0,
+            upiId: p.upiId || '',
+            status: p.status || 'pending',
+            requestedAt: p.requestedAt ? new Date(p.requestedAt).toISOString() : new Date().toISOString(),
+          });
+        }
+      }
+
+      allPayouts.sort(
+        (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+      );
+
+      const payouts =
+        statusFilter && statusFilter !== 'all'
+          ? allPayouts.filter((p) => p.status === statusFilter)
+          : allPayouts;
+
+      const completed = allPayouts.filter((p) => p.status === 'completed');
+      const pending = allPayouts.filter((p) => p.status === 'pending');
+
       res.json({
         success: true,
-        payouts: [],
-        eligibleCreators: [],
+        payouts,
+        eligibleCreators: eligibleDocs.map((c: any) => ({
+          id: String(c._id),
+          name: c.name || '',
+          teluguName: c.teluguName || '',
+          handle: c.mitraId || c.handle || '',
+          avatar: c.avatar || '',
+          coins: c.coins ?? 0,
+          earnedCoins: c.earnedCoins ?? 0,
+        })),
         stats: {
-          total: 0,
-          pending: 0,
-          completed: 0,
-          totalRupeesPaid: 0,
-          eligibleCreatorsCount: 0,
+          total: allPayouts.length,
+          pending: pending.length,
+          completed: completed.length,
+          totalRupeesPaid: completed.reduce((acc, p) => acc + (Number(p.amountRupees) || 0), 0),
+          eligibleCreatorsCount: eligibleDocs.length,
         },
       });
     } catch (error: any) {
@@ -394,7 +554,72 @@ export class AdminController {
 
   async updatePayout(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      res.json({ success: true, message: 'Payout updated successfully' });
+      const { userId, payoutId, status, upiId, refundCoins = true } = req.body || {};
+      if (
+        !userId ||
+        !mongoose.Types.ObjectId.isValid(String(userId)) ||
+        !payoutId ||
+        !mongoose.Types.ObjectId.isValid(String(payoutId)) ||
+        (status !== 'completed' && status !== 'rejected')
+      ) {
+        res.status(400).json({ error: 'Valid userId, payoutId, and status (completed|rejected) are required' });
+        return;
+      }
+
+      const userOid = new mongoose.Types.ObjectId(String(userId));
+      const payoutOid = new mongoose.Types.ObjectId(String(payoutId));
+      const cleanUpi = typeof upiId === 'string' && upiId.trim() ? upiId.trim() : undefined;
+
+      // Atomically claim the pending subdocument so concurrent approvals/rejections cannot double-refund
+      const beforeUpdate: any = await UserModel.findOneAndUpdate(
+        {
+          _id: userOid,
+          payoutRequests: { $elemMatch: { _id: payoutOid, status: 'pending' } },
+        },
+        {
+          $set: {
+            'payoutRequests.$.status': status,
+            ...(cleanUpi ? { 'payoutRequests.$.upiId': cleanUpi } : {}),
+          },
+        },
+        { new: false }
+      )
+        .select('payoutRequests')
+        .lean();
+
+      if (!beforeUpdate) {
+        res.status(409).json({ error: 'Payout request not found or already processed' });
+        return;
+      }
+
+      const targetPayout = (beforeUpdate.payoutRequests || []).find(
+        (p: any) => String(p._id) === String(payoutOid)
+      );
+      const refundAmount = Number(targetPayout?.amountCoins) || 0;
+
+      if (status === 'rejected' && refundCoins && refundAmount > 0) {
+        await UserModel.findByIdAndUpdate(userOid, {
+          $inc: { coins: refundAmount, coinsWithdrawn: -refundAmount },
+          $push: {
+            coinHistory: {
+              $each: [
+                {
+                  type: 'credit',
+                  action: 'payout_refund',
+                  amount: refundAmount,
+                  description: `Refunded ${refundAmount} coins for rejected payout request`,
+                  teluguDescription: `తిరస్కరించబడిన విత్‌డ్రా అభ్యర్థనకు ${refundAmount} నాణేలు వాపసు చేయబడ్డాయి`,
+                  createdAt: new Date(),
+                },
+              ],
+              $slice: -200,
+            },
+          },
+        });
+      }
+
+      this.statsCache = null;
+      res.json({ success: true, message: 'Payout updated successfully', status });
     } catch (error: any) {
       res.status(500).json({ error: error.message || 'Failed to update payout' });
     }
@@ -504,10 +729,10 @@ export class AdminController {
 
       if (action === 'dismiss') {
         await ReportModel.findByIdAndUpdate(reportId, { status: 'dismissed' });
-        if (targetType === 'post' && targetId) {
+        if (targetType === 'post' && targetId && mongoose.Types.ObjectId.isValid(String(targetId))) {
           await PostModel.findByIdAndUpdate(targetId, {
             isModerationHidden: false,
-            moderationStatus: 'active',
+            moderationStatus: 'normal',
           });
         }
       } else if (action === 'remove_content') {

@@ -369,7 +369,7 @@ describe('Mitrulu Real-Time & Call Corner-Case E2E Suite', () => {
     const store = new Map<string, any>();
 
     (ChatGroupModel as any).findOne = () => ({
-      lean: async () => ({ id: 'telugu', isHold: false }),
+      lean: async () => ({ id: 'telugu', isHold: false, members: [WEB_USER.userId] }),
     });
     (groupMessageRepository as any).findMessageById = async (id: string) => store.get(id) || null;
     (groupMessageRepository as any).createMessage = async (dto: any) => {

@@ -13,16 +13,16 @@ function createApp() {
     app.set('trust proxy', 1);
     app.use((0, cors_1.default)({
         origin: (origin, callback) => {
-            if (!origin || env_1.ALLOWED_ORIGINS.includes(origin) || env_1.ALLOWED_ORIGINS.includes('*')) {
+            if ((0, env_1.isOriginAllowed)(origin)) {
                 callback(null, true);
             }
             else {
-                callback(null, true); // Permissive for local development & pairing
+                callback(new Error(`Origin not allowed by CORS: ${origin}`));
             }
         },
         credentials: true,
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-        allowedHeaders: ['Content-Type', 'Authorization', 'x-mitrulu-client', 'x-mitrulu-encrypt', 'x-mitrulu-userid', 'Accept'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'x-mitrulu-client', 'x-mitrulu-encrypt', 'Accept'],
     }));
     app.use(express_1.default.json({ limit: '50mb' }));
     app.use(express_1.default.urlencoded({ extended: true, limit: '50mb' }));

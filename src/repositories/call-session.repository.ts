@@ -6,6 +6,8 @@ export interface ICallSessionRepository {
   findByCallOrRoom(callId?: string, roomName?: string): Promise<ICallSession | null>;
   findActiveIncomingCall(targetUserId: string): Promise<ICallSession | null>;
   findLatestRingingSession(callerId: string, targetUserId?: string): Promise<ICallSession | null>;
+  claimRingingSession(callId: string, status: 'accepted' | 'declined' | 'timeout', extra?: any): Promise<ICallSession | null>;
+  claimEndSession(callId?: string, roomName?: string, durationSeconds?: number): Promise<ICallSession | null>;
   updateStatus(callId: string, status: string, extra?: any): Promise<ICallSession | null>;
   findRecentCalls(userId: string, targetUserId?: string, limit?: number): Promise<any[]>;
 }
@@ -46,6 +48,54 @@ export class CallSessionRepository implements ICallSessionRepository {
       query.targetUserId = { $in: [targetUserId, String(targetUserId)] };
     }
     return CallSessionModel.findOne(query).sort({ createdAt: -1 });
+  }
+
+  async claimRingingSession(
+    callId: string,
+    status: 'accepted' | 'declined' | 'timeout',
+    extra: any = {}
+  ): Promise<ICallSession | null> {
+    return CallSessionModel.findOneAndUpdate(
+      { callId, status: 'ringing' },
+      { $set: { status, ...extra } },
+      { new: true }
+    );
+  }
+
+  async claimEndSession(
+    callId?: string,
+    roomName?: string,
+    durationSeconds?: number
+  ): Promise<ICallSession | null> {
+    const filters: any[] = [];
+    if (callId) filters.push({ callId });
+    if (roomName) filters.push({ roomName });
+    if (filters.length === 0) return null;
+
+    const endedAt = new Date();
+    const update: any = { status: 'ended', endedAt };
+    if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds >= 0) {
+      update.durationSeconds = Math.floor(durationSeconds);
+    }
+
+    const updated = await CallSessionModel.findOneAndUpdate(
+      { $or: filters, status: { $in: ['ringing', 'accepted'] } },
+      { $set: update },
+      { new: true }
+    );
+
+    if (updated) {
+      if (typeof durationSeconds !== 'number' && updated.createdAt && !updated.durationSeconds) {
+        updated.durationSeconds = Math.max(
+          0,
+          Math.floor((endedAt.getTime() - new Date(updated.createdAt).getTime()) / 1000)
+        );
+        await updated.save().catch(() => {});
+      }
+      return updated;
+    }
+
+    return CallSessionModel.findOne({ $or: filters });
   }
 
   async updateStatus(callId: string, status: string, extra: any = {}): Promise<ICallSession | null> {

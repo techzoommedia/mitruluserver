@@ -1,6 +1,8 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
+import jwt from 'jsonwebtoken';
+import { JWT_SECRET } from '../src/config/env';
 import { GroupMessageService } from '../src/services/group-message.service';
 import { UserController } from '../src/controllers/user.controller';
 import { CircleController } from '../src/controllers/circle.controller';
@@ -81,7 +83,7 @@ describe('Database Resilience & Offline Fast-Fail Guards', () => {
     assert.equal(members.totalMembers, 0);
   });
 
-  test('4. CircleController.getCallHistory fast-fails with 503 DB_UNAVAILABLE when DB is disconnected and reads x-mitrulu-userid', async () => {
+  test('4. CircleController.getCallHistory fast-fails with 503 DB_UNAVAILABLE when DB is disconnected and rejects x-mitrulu-userid spoofing', async () => {
     const origDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
     Object.defineProperty(mongoose.connection, 'readyState', { value: 0, configurable: true });
 
@@ -98,10 +100,20 @@ describe('Database Resilience & Offline Fast-Fail Guards', () => {
       },
     };
 
+    const signedToken = jwt.sign({ userId: 'user-123' }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+
     const start = Date.now();
     try {
+      // Unauthenticated x-mitrulu-userid header alone must be rejected with 401
       await controller.getCallHistory(
         { query: { limit: '10' }, headers: { 'x-mitrulu-userid': 'user-123' } } as any,
+        res
+      );
+      assert.equal(statusCode, 401);
+
+      statusCode = 200;
+      await controller.getCallHistory(
+        { query: { limit: '10' }, headers: { authorization: `Bearer ${signedToken}` } } as any,
         res
       );
       const elapsed = Date.now() - start;
@@ -134,7 +146,7 @@ describe('Database Resilience & Offline Fast-Fail Guards', () => {
       try {
         statusCode = 200;
         await controller.getCallHistory(
-          { query: { limit: '10' }, headers: { 'x-mitrulu-userid': 'user-123' } } as any,
+          { query: { limit: '10' }, headers: { authorization: `Bearer ${signedToken}` } } as any,
           res
         );
         assert.equal(statusCode, 200);

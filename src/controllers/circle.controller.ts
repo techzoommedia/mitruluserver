@@ -1,14 +1,14 @@
 import { Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
-import { JWT_SECRET, LIVEKIT_URL } from '../config/env';
+import { LIVEKIT_URL } from '../config/env';
 import { isDatabaseConnected } from '../config/database';
-import { extractAuthToken, verifyAuthToken } from '../middleware/auth.middleware';
+import { extractAuthToken, isAuthorizedAdminEmail, verifyAuthToken } from '../middleware/auth.middleware';
 import { userService } from '../services/user.service';
 import { communityRoomService } from '../services/community-room.service';
 import { communityRoomStoreService } from '../services/room-store.service';
 import { socketManager } from '../sockets/socket.manager';
 import { sendIncomingCallPush } from '../services/push.service';
 import { CommunityRoomModel } from '../models/community-room.model';
+import UserModel from '../models/user.model';
 import { callSessionRepository } from '../repositories/call-session.repository';
 import { callService } from '../services/call.service';
 import { liveKitService } from '../services/livekit.service';
@@ -36,19 +36,9 @@ export class CircleController {
 
   async joinCommunityRoom(req: Request, res: Response): Promise<void> {
     try {
-      const token = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7)
-        : null;
-      let userId = req.body.userId;
-      if (token) {
-        try {
-          const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-          userId = decoded.userId || decoded.id || userId;
-        } catch {}
-      }
-
+      const userId = this.extractAuthUserId(req);
       if (!userId) {
-        res.status(401).json({ error: 'Unauthorized: Missing user token' });
+        res.status(401).json({ error: 'Unauthorized: Valid session token is required' });
         return;
       }
 
@@ -98,22 +88,11 @@ export class CircleController {
   getRoomActions(req: Request, res: Response): void {
     try {
       const roomId = req.query.roomId as string;
-      let userId = req.query.userId as string;
       if (!roomId) {
         res.status(400).json({ error: 'roomId is required' });
         return;
       }
-      if (!userId) {
-        const token = req.headers.authorization?.startsWith('Bearer ')
-          ? req.headers.authorization.slice(7)
-          : null;
-        if (token) {
-          try {
-            const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-            userId = decoded.userId || decoded.id;
-          } catch {}
-        }
-      }
+      const userId = this.extractAuthUserId(req) || undefined;
       const data = communityRoomService.getRoomActions(roomId, userId);
       res.json(data);
     } catch (err: any) {
@@ -121,33 +100,48 @@ export class CircleController {
     }
   }
 
-  postRoomActions(req: Request, res: Response): void {
+  async postRoomActions(req: Request, res: Response): Promise<void> {
     try {
-      const token = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7)
-        : null;
-      let decodedUserId: string | undefined;
-      let decodedUser: any;
-      if (token) {
-        try {
-          const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-          decodedUserId = decoded.userId || decoded.id || decoded._id;
-          decodedUser = decoded;
-        } catch {}
+      const token = extractAuthToken(req);
+      const decoded = token ? verifyAuthToken(token) : null;
+      const decodedUserId = decoded ? String(decoded.userId || decoded.id || decoded._id || '').trim() : undefined;
+      if (!decodedUserId) {
+        res.status(401).json({ error: 'Unauthorized: Authentication required' });
+        return;
       }
-      if (!req.body.actorUserId && decodedUserId) {
-        req.body.actorUserId = decodedUserId;
-      }
-      if (req.body.action === 'join' && (!req.body.participant || !req.body.participant.id)) {
-        const uid = req.body.targetUserId || req.body.actorUserId || decodedUserId;
-        if (uid) {
+
+      const cleanRoomId = String(req.body?.roomId || '').replace(/^circle_comm_/, '').trim();
+      const [dbActor, dbRoom]: [any, any] = await Promise.all([
+        UserModel.findById(decodedUserId).select('email role isAdmin name teluguName handle mitraId avatar').lean().catch(() => null),
+        cleanRoomId
+          ? CommunityRoomModel.findOne({ $or: [{ roomId: cleanRoomId }, { roomId: req.body?.roomId }] })
+              .select('admins')
+              .lean()
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const isPlatformAdmin = Boolean(
+        dbActor && (isAuthorizedAdminEmail(dbActor.email) || (dbActor.isAdmin === true && dbActor.role === 'admin'))
+      );
+
+      req.body = {
+        ...(req.body || {}),
+        actorUserId: decodedUserId,
+        isPlatformAdmin,
+        dbRoomAdmins: Array.isArray(dbRoom?.admins) ? dbRoom.admins : [],
+      };
+      if (req.body.action === 'join' || !req.body.targetUserId) {
+        if (req.body.action === 'join') {
+          req.body.targetUserId = decodedUserId;
           req.body.participant = {
-            id: uid,
-            name: decodedUser?.name || req.body.targetUserName || 'Member',
-            teluguName: decodedUser?.teluguName,
-            handle: decodedUser?.handle || 'member',
-            avatar: decodedUser?.avatar || '',
-            role: 'speaker',
+            ...(req.body.participant || {}),
+            id: decodedUserId,
+            name: dbActor?.name || decoded?.name || req.body.participant?.name || 'Member',
+            teluguName: dbActor?.teluguName || decoded?.teluguName || req.body.participant?.teluguName,
+            handle: dbActor?.mitraId || dbActor?.handle || decoded?.handle || req.body.participant?.handle || 'member',
+            avatar: dbActor?.avatar || decoded?.avatar || req.body.participant?.avatar || '',
+            role: req.body.participant?.role || 'speaker',
           };
         }
       }
@@ -321,26 +315,9 @@ export class CircleController {
 
   async updateActiveStatus(req: Request, res: Response): Promise<void> {
     try {
-      const authHeader = req.headers.authorization;
-      const bodyToken = typeof req.body?.token === 'string' ? req.body.token : null;
-      const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : bodyToken;
-
-      if (!token) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
-
-      let uid: string | undefined;
-      try {
-        const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-        uid = decoded.userId || decoded.id || decoded._id;
-      } catch {
-        res.status(401).json({ error: 'Invalid or expired token' });
-        return;
-      }
-
+      const uid = this.extractAuthUserId(req);
       if (!uid) {
-        res.status(401).json({ error: 'User identifier missing in token' });
+        res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
         return;
       }
 
@@ -364,18 +341,13 @@ export class CircleController {
 
   async getCallToken(req: Request, res: Response): Promise<void> {
     try {
-      const token = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7)
-        : null;
-      let userId: string | undefined;
-      let userName = 'Mitrulu Member';
+      const token = extractAuthToken(req);
+      const decoded = token ? verifyAuthToken(token) : null;
+      const userId = decoded ? String(decoded.userId || decoded.id || decoded._id || '').trim() : '';
 
-      if (token) {
-        try {
-          const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-          userId = decoded.userId || decoded.id;
-          if (decoded.name) userName = decoded.name;
-        } catch {}
+      if (!userId) {
+        res.status(401).json({ error: 'Authentication required to join a live call' });
+        return;
       }
 
       const { roomName, callId } = req.body;
@@ -384,14 +356,10 @@ export class CircleController {
         return;
       }
 
-      if (!userId) {
-        userId = `anon_${Math.random().toString(36).slice(2, 9)}`;
-      } else {
-        const u = await userService.getUserById(userId).catch(() => null);
-        if (u?.name) userName = u.name;
-      }
+      const u = await userService.getUserById(userId).catch(() => null);
+      const userName = u?.name || decoded?.name || 'Mitrulu Member';
 
-      const effectiveRoomName = roomName || callId;
+      const effectiveRoomName = String(roomName || callId || '').trim();
       const strippedRoomName = effectiveRoomName.replace(/^circle_comm_/, '');
 
       // 1. Check if Community Room
@@ -430,54 +398,50 @@ export class CircleController {
         return;
       }
 
-      // 2. Check 1:1 CallSession
+      // 2. Check 1:1 CallSession and verify participant membership
       const session = await callSessionRepository.findByCallOrRoom(callId, roomName);
-      if (session) {
-        if (session.status === 'ended') {
-          res.status(400).json({ error: 'This call has ended.', isEnded: true });
-          return;
-        }
-
-        const isCaller = session.callerId === userId;
-        const liveKitToken = await liveKitService.generateToken(userId, userName, session.roomName);
-
-        const targetUser = isCaller
-          ? {
-              id: session.targetUserId,
-              name: session.targetUserName,
-              teluguName: session.targetUserTeluguName,
-              avatar: session.targetUserAvatar,
-            }
-          : {
-              id: session.callerId,
-              name: session.callerName,
-              teluguName: session.callerTeluguName,
-              avatar: session.callerAvatar,
-            };
-
-        res.json({
-          success: true,
-          callId: session.callId,
-          roomName: session.roomName,
-          callType: session.callType,
-          isCaller,
-          targetUser,
-          token: liveKitToken,
-          serverUrl: LIVEKIT_URL,
-          isCommunity: false,
-        });
+      if (!session) {
+        res.status(403).json({ error: 'Call session or room not found' });
         return;
       }
 
-      // 3. Fallback: generate livekit token for generic room
-      const fallbackToken = await liveKitService.generateToken(userId, userName, effectiveRoomName);
+      if (String(session.callerId) !== String(userId) && String(session.targetUserId) !== String(userId)) {
+        res.status(403).json({ error: 'Forbidden: Not a participant of this call' });
+        return;
+      }
+
+      if (session.status === 'ended' || session.status === 'declined' || session.status === 'timeout') {
+        res.status(400).json({ error: 'This call has ended.', isEnded: true });
+        return;
+      }
+
+      const isCaller = String(session.callerId) === String(userId);
+      const liveKitToken = await liveKitService.generateToken(userId, userName, session.roomName);
+
+      const targetUser = isCaller
+        ? {
+            id: session.targetUserId,
+            name: session.targetUserName,
+            teluguName: session.targetUserTeluguName,
+            avatar: session.targetUserAvatar,
+          }
+        : {
+            id: session.callerId,
+            name: session.callerName,
+            teluguName: session.callerTeluguName,
+            avatar: session.callerAvatar,
+          };
+
       res.json({
         success: true,
-        token: fallbackToken,
+        callId: session.callId,
+        roomName: session.roomName,
+        callType: session.callType,
+        isCaller,
+        targetUser,
+        token: liveKitToken,
         serverUrl: LIVEKIT_URL,
-        roomName: effectiveRoomName,
-        callType: 'audio',
-        isCommunity: effectiveRoomName.includes('community') || effectiveRoomName.includes('room'),
+        isCommunity: false,
       });
     } catch (err: any) {
       console.error('[getCallToken error]:', err);
@@ -487,16 +451,10 @@ export class CircleController {
 
   async getCallHistory(req: Request, res: Response): Promise<void> {
     try {
-      const authUserId = this.extractAuthUserId(req);
-      const headerUserId = req.headers['x-mitrulu-userid'];
-      const userId =
-        authUserId ||
-        (req.query.userId as string) ||
-        (req as any).user?.userId ||
-        (typeof headerUserId === 'string' && headerUserId.trim() ? headerUserId.trim() : undefined);
+      const userId = this.extractAuthUserId(req) || (req as any).user?.userId;
 
       if (!userId) {
-        res.json({ success: true, calls: [], count: 0 });
+        res.status(401).json({ success: false, calls: [], count: 0, error: 'Authentication required' });
         return;
       }
 
@@ -634,13 +592,19 @@ export class CircleController {
 
   async respondToCallHttp(req: Request, res: Response): Promise<void> {
     try {
+      const responderId = this.extractAuthUserId(req);
+      if (!responderId) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+
       const { callId, action } = req.body || {};
       if (!callId || (action !== 'accept' && action !== 'decline')) {
         res.status(400).json({ success: false, error: 'Valid callId and action (accept|decline) are required' });
         return;
       }
 
-      const response = await callService.respondToCall(callId, action);
+      const response = await callService.respondToCall(callId, action, responderId);
       if (response.action === 'accept') {
         socketManager.emitToUser(response.session.callerId, 'call:accepted', {
           callId,
@@ -666,7 +630,7 @@ export class CircleController {
       }
     } catch (err: any) {
       console.error('[respondToCallHttp error]:', err);
-      res.status(400).json({ success: false, error: err?.message || 'Failed to respond to call' });
+      res.status(err?.statusCode || 400).json({ success: false, error: err?.message || 'Failed to respond to call' });
     }
   }
 
@@ -723,20 +687,21 @@ export class CircleController {
         ? await callSessionRepository.findByCallId(callId)
         : await callSessionRepository.findLatestRingingSession(callerId, targetUserId);
 
-      if (session && session.status === 'ringing') {
+      if (session && session.status === 'ringing' && String(session.callerId) === String(callerId)) {
         const target = await userService.getUserById(session.targetUserId).catch(() => null);
-        const costCoins = target?.callRateCoins || 500;
-        await callService.handleTimeout(session.callId, costCoins);
-
-        socketManager.emitToUser(callerId, 'call:timeout', {
-          callId: session.callId,
-          message: 'కాల్ స్వీకరించబడలేదు. నాణేలు రీఫండ్ చేయబడ్డాయి (Call timed out, coins refunded).',
-        });
-        socketManager.emitToUser(session.targetUserId, 'call:timeout', { callId: session.callId });
+        const fallbackRate = target?.callRateCoins ?? 500;
+        const timedOut = await callService.handleTimeout(session.callId, fallbackRate);
+        if (timedOut) {
+          socketManager.emitToUser(callerId, 'call:timeout', {
+            callId: session.callId,
+            message: 'కాల్ స్వీకరించబడలేదు. నాణేలు రీఫండ్ చేయబడ్డాయి (Call timed out, coins refunded).',
+          });
+          socketManager.emitToUser(session.targetUserId, 'call:timeout', { callId: session.callId });
+        }
       }
 
-      if (reason === 'not_taken_within_3_min' && targetUserId) {
-        await userService.toggleActiveStatus(targetUserId, { isCallActive: false }).catch(() => {});
+      if (reason === 'not_taken_within_3_min' && session && String(session.targetUserId) === String(targetUserId)) {
+        await userService.toggleActiveStatus(session.targetUserId, { isCallActive: false }).catch(() => {});
         socketManager.broadcastActiveUsersInstant();
       }
 
@@ -753,8 +718,22 @@ export class CircleController {
 
   async endCallHttp(req: Request, res: Response): Promise<void> {
     try {
-      const { callId, roomName, durationSeconds } = req.body || {};
-      const session = await callService.endCall(callId, roomName, durationSeconds);
+      const actorUserId = this.extractAuthUserId(req);
+      if (!actorUserId) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+
+      const { callId, roomName, durationSeconds, rating, feedback } = req.body || {};
+      const parsedRating = typeof rating === 'number' ? rating : undefined;
+      const session = await callService.endCall(
+        callId,
+        roomName,
+        durationSeconds,
+        parsedRating,
+        typeof feedback === 'string' ? feedback : undefined,
+        actorUserId
+      );
       if (session) {
         socketManager.emitToUser(session.callerId, 'call:ended', { callId: session.callId });
         socketManager.emitToUser(session.targetUserId, 'call:ended', { callId: session.callId });
@@ -762,7 +741,40 @@ export class CircleController {
       res.json({ success: true, session });
     } catch (err: any) {
       console.error('[endCallHttp error]:', err);
-      res.status(500).json({ success: false, error: err.message || 'Failed to end call' });
+      res.status(err?.statusCode || 500).json({ success: false, error: err?.message || 'Failed to end call' });
+    }
+  }
+
+  async rateCallHttp(req: Request, res: Response): Promise<void> {
+    try {
+      const actorUserId = this.extractAuthUserId(req);
+      if (!actorUserId) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+
+      const { callId, roomName, rating, feedback } = req.body || {};
+      const parsedRating = Number(rating);
+      if (!Number.isFinite(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+        res.status(400).json({ success: false, error: 'Rating between 1 and 5 is required' });
+        return;
+      }
+
+      const session = await callService.rateCall(
+        callId,
+        roomName,
+        parsedRating,
+        typeof feedback === 'string' ? feedback : undefined,
+        actorUserId
+      );
+      if (!session) {
+        res.status(404).json({ success: false, error: 'Call session not found' });
+        return;
+      }
+      res.json({ success: true, session });
+    } catch (err: any) {
+      console.error('[rateCallHttp error]:', err);
+      res.status(err?.statusCode || 500).json({ success: false, error: err?.message || 'Failed to submit rating' });
     }
   }
 }

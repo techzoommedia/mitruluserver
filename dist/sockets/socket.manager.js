@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -6,16 +39,19 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.socketManager = exports.SocketManager = void 0;
 const socket_io_1 = require("socket.io");
 const mongoose_1 = __importDefault(require("mongoose"));
-const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const env_1 = require("../config/env");
+const auth_middleware_1 = require("../middleware/auth.middleware");
 const user_service_1 = require("../services/user.service");
 const call_service_1 = require("../services/call.service");
 const community_room_service_1 = require("../services/community-room.service");
 const room_store_service_1 = require("../services/room-store.service");
 const user_model_1 = require("../models/user.model");
+const chat_group_model_1 = require("../models/chat-group.model");
 const message_service_1 = require("../services/message.service");
 const group_message_service_1 = require("../services/group-message.service");
 const push_service_1 = require("../services/push.service");
+const MAX_LAST_SEEN_ENTRIES = 5000;
+const MAX_LAST_SEEN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 class SocketManager {
     io = null;
     userSocketsMap = new Map();
@@ -24,11 +60,31 @@ class SocketManager {
     socketCommunityRooms = new Map();
     socketCallRooms = new Map();
     lastRoomsBroadcastHash = '';
+    setLastSeen(uid, timestamp) {
+        this.lastSeenMap.delete(uid);
+        this.lastSeenMap.set(uid, timestamp);
+        if (this.lastSeenMap.size > MAX_LAST_SEEN_ENTRIES) {
+            const cutoff = Date.now() - MAX_LAST_SEEN_AGE_MS;
+            for (const [k, ts] of this.lastSeenMap.entries()) {
+                if (ts < cutoff || this.lastSeenMap.size > MAX_LAST_SEEN_ENTRIES) {
+                    this.lastSeenMap.delete(k);
+                }
+                else {
+                    break;
+                }
+            }
+        }
+    }
     initialize(server) {
         this.io = new socket_io_1.Server(server, {
             cors: {
-                origin: (_reqOrigin, callback) => {
-                    callback(null, true);
+                origin: (reqOrigin, callback) => {
+                    if ((0, env_1.isOriginAllowed)(reqOrigin)) {
+                        callback(null, true);
+                    }
+                    else {
+                        callback(new Error(`Origin not allowed by Socket CORS: ${reqOrigin}`));
+                    }
                 },
                 methods: ['GET', 'POST'],
                 credentials: true,
@@ -116,23 +172,16 @@ class SocketManager {
         this.io.use((socket, next) => {
             const token = socket.handshake.auth?.token ||
                 (socket.handshake.headers?.authorization?.startsWith('Bearer ')
-                    ? socket.handshake.headers.authorization.slice(7)
+                    ? socket.handshake.headers.authorization.slice(7).trim()
                     : null);
-            const authUserId = socket.handshake.auth?.userId;
             if (token) {
-                try {
-                    const decoded = jsonwebtoken_1.default.verify(token, env_1.JWT_SECRET, { algorithms: ['HS256'] });
-                    socket.data.userId = decoded.userId || decoded.id || decoded._id || authUserId;
-                    socket.data.user = decoded;
+                const decoded = (0, auth_middleware_1.verifyAuthToken)(String(token));
+                const uid = decoded ? String(decoded.userId || decoded.id || decoded._id || '').trim() : '';
+                if (!decoded || !uid) {
+                    return next(new Error('Unauthorized: Invalid socket token'));
                 }
-                catch (e) {
-                    if (authUserId) {
-                        socket.data.userId = authUserId;
-                    }
-                }
-            }
-            else if (authUserId) {
-                socket.data.userId = authUserId;
+                socket.data.userId = uid;
+                socket.data.user = decoded;
             }
             next();
         });
@@ -164,12 +213,34 @@ class SocketManager {
                         .select('_id handle mitraId')
                         .lean()
                         .then((u) => {
+                        const memberIds = [uid];
                         if (u) {
-                            if (u.handle)
+                            if (u.handle) {
                                 socket.join(`user_${String(u.handle).toLowerCase()}`);
-                            if (u.mitraId)
+                                memberIds.push(String(u.handle));
+                            }
+                            if (u.mitraId) {
                                 socket.join(`user_${String(u.mitraId).toLowerCase()}`);
+                                memberIds.push(String(u.mitraId));
+                            }
                         }
+                        // Join ONLY groups that this user has explicitly joined (never auto-join everyone)
+                        chat_group_model_1.ChatGroupModel.find({
+                            $or: [
+                                { members: { $in: memberIds } },
+                                { admins: { $in: memberIds } },
+                            ],
+                        })
+                            .select('id')
+                            .lean()
+                            .then((joinedGroups) => {
+                            for (const g of joinedGroups) {
+                                if (g?.id) {
+                                    socket.join(`group_${String(g.id).toLowerCase()}`);
+                                }
+                            }
+                        })
+                            .catch(() => { });
                     })
                         .catch(() => { });
                     // Automatically mark all pending sent messages as delivered
@@ -191,8 +262,7 @@ class SocketManager {
                         .catch(() => { });
                 }
             }
-            // Automatically join public Telugu community group room
-            socket.join('group_telugu');
+            // Note: Do NOT auto-join any group room here. Users must join a group explicitly to receive its messages.
             // Send instant active online users list to connecting socket
             socket.emit('circle:online_users', {
                 onlineUserIds: Array.from(this.userSocketsMap.keys()),
@@ -220,10 +290,10 @@ class SocketManager {
             }
             // ── Event: Toggle Active ─────────────────────────────────────
             socket.on('circle:toggle_active', async (data, callback) => {
-                const uid = socket.data.userId || data?.userId || data?.user?.id;
+                const uid = socket.data.userId;
                 if (!uid) {
-                    console.warn('[circle:toggle_active] Unauthorized: no userId found');
-                    return callback?.({ success: false, error: 'Unauthorized: missing user identifier' });
+                    console.warn('[circle:toggle_active] Unauthorized socket event');
+                    return callback?.({ success: false, error: 'Unauthorized: authentication required' });
                 }
                 try {
                     const activeState = await user_service_1.userService.toggleActiveStatus(uid, {
@@ -312,7 +382,7 @@ class SocketManager {
                         clearTimeout(this.callTimeoutsMap.get(callId));
                         this.callTimeoutsMap.delete(callId);
                     }
-                    const response = await call_service_1.callService.respondToCall(callId, action);
+                    const response = await call_service_1.callService.respondToCall(callId, action, String(socket.data.userId));
                     if (response.action === 'accept') {
                         this.emitToUser(response.session.callerId, 'call:accepted', {
                             callId,
@@ -345,9 +415,12 @@ class SocketManager {
             });
             // ── Event: End Call ──────────────────────────────────────────
             socket.on('call:end', async (data, callback) => {
+                if (!socket.data.userId) {
+                    return callback?.({ success: false, error: 'Unauthorized' });
+                }
                 try {
                     const { callId, roomName, durationSeconds } = data || {};
-                    const session = await call_service_1.callService.endCall(callId, roomName, durationSeconds);
+                    const session = await call_service_1.callService.endCall(callId, roomName, durationSeconds, undefined, undefined, String(socket.data.userId));
                     if (session) {
                         this.emitToUser(session.callerId, 'call:ended', { callId: session.callId, roomName: session.roomName || roomName });
                         this.emitToUser(session.targetUserId, 'call:ended', { callId: session.callId, roomName: session.roomName || roomName });
@@ -387,7 +460,7 @@ class SocketManager {
                     this.socketCommunityRooms.get(socket.id).add(roomId);
                     if (canonicalId)
                         this.socketCommunityRooms.get(socket.id).add(canonicalId);
-                    const uid = participant?.id || socket.data.userId;
+                    const uid = socket.data.userId;
                     const isAdmin = uid ? community_room_service_1.communityRoomService.isUserRoomAdmin(roomId, String(uid)) : false;
                     const resolvedParticipant = uid
                         ? {
@@ -396,13 +469,13 @@ class SocketManager {
                             teluguName: participant?.teluguName || socket.data.user?.teluguName,
                             handle: participant?.handle || socket.data.user?.handle || 'member',
                             avatar: participant?.avatar || socket.data.user?.avatar || '',
-                            role: isAdmin ? 'admin' : (participant?.role || 'speaker'),
+                            role: (isAdmin ? 'admin' : 'speaker'),
                             isMuted: Boolean(participant?.isMuted),
                             isRestricted: false,
                             isVideoOff: Boolean(participant?.isVideoOff),
                             joinedAt: Date.now(),
                         }
-                        : participant;
+                        : null;
                     if (resolvedParticipant?.id) {
                         room_store_service_1.communityRoomStoreService.join(roomId, resolvedParticipant);
                     }
@@ -425,7 +498,7 @@ class SocketManager {
                 }
             });
             socket.on('community:leave', (data) => {
-                const { roomId, userId } = data || {};
+                const { roomId } = data || {};
                 if (roomId) {
                     const canonicalId = room_store_service_1.communityRoomStoreService.getCanonicalId(roomId);
                     socket.leave(`community_${roomId}`);
@@ -439,7 +512,7 @@ class SocketManager {
                         if (canonicalId)
                             this.socketCommunityRooms.get(socket.id).delete(canonicalId);
                     }
-                    const uid = userId || socket.data.userId;
+                    const uid = socket.data.userId;
                     if (uid) {
                         room_store_service_1.communityRoomStoreService.leave(roomId, uid);
                     }
@@ -460,7 +533,7 @@ class SocketManager {
                 }
             });
             socket.on('community:action', (data) => {
-                if (data?.roomId) {
+                if (data?.roomId && socket.data.userId) {
                     const canonicalId = room_store_service_1.communityRoomStoreService.getCanonicalId(data.roomId);
                     this.emitToRoom(`community_${data.roomId}`, 'community:action', data);
                     this.emitToRoom(`circle_comm_${data.roomId}`, 'community:action', data);
@@ -487,7 +560,7 @@ class SocketManager {
             });
             socket.on('community:heartbeat', (data) => {
                 const roomId = data?.roomId;
-                const uid = data?.userId || socket.data.userId;
+                const uid = socket.data.userId;
                 if (roomId && uid) {
                     const found = room_store_service_1.communityRoomStoreService.heartbeat(roomId, String(uid));
                     if (!found && socket.data.user) {
@@ -518,12 +591,20 @@ class SocketManager {
             });
             // ── Event: In-Call & Community 0-Latency Chat Relay ────────────
             socket.on('call:chat_message', (data) => {
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid)
+                    return;
+                const sanitizedData = {
+                    ...data,
+                    userId: uid,
+                    message: data?.message ? { ...data.message, senderId: uid } : data?.message,
+                };
                 const targetRoom = data?.roomName || (data?.roomId ? `community_${data.roomId}` : null);
                 if (targetRoom) {
-                    socket.to(targetRoom).emit('call:chat_message', data);
+                    socket.to(targetRoom).emit('call:chat_message', sanitizedData);
                 }
                 else if (data?.message?.targetUserId) {
-                    this.emitToUser(data.message.targetUserId, 'call:chat_message', data);
+                    this.emitToUser(data.message.targetUserId, 'call:chat_message', sanitizedData);
                 }
             });
             // ── Event: 1-on-1 Direct Messaging (Full Node.js Backend Persistence + 0ms Real-Time Delivery) ─────
@@ -533,9 +614,9 @@ class SocketManager {
                         return callback?.({ success: false, error: 'Invalid message payload' });
                     }
                     const msg = data.message;
-                    const senderId = socket.data.userId || msg.senderId;
+                    const senderId = socket.data.userId;
                     if (!senderId) {
-                        return callback?.({ success: false, error: 'Sender identifier required' });
+                        return callback?.({ success: false, error: 'Unauthorized: authentication required' });
                     }
                     // Complete backend persistence & real-time dispatch via messageService
                     const savedMessage = await message_service_1.messageService.sendMessage({
@@ -574,10 +655,11 @@ class SocketManager {
                     if (!data?.targetUserId || !data?.status) {
                         return callback?.({ success: false, error: 'Invalid status payload' });
                     }
-                    const myId = socket.data.userId || data.senderId;
-                    if (myId) {
-                        await message_service_1.messageService.updateStatus(String(myId), String(data.targetUserId), data.status, data.messageId);
+                    const myId = socket.data.userId;
+                    if (!myId) {
+                        return callback?.({ success: false, error: 'Unauthorized' });
                     }
+                    await message_service_1.messageService.updateStatus(String(myId), String(data.targetUserId), data.status, data.messageId);
                     callback?.({ success: true });
                 }
                 catch (err) {
@@ -587,7 +669,7 @@ class SocketManager {
             });
             // ── Event: Real-time Typing Indicator ────────────────────────
             socket.on('direct:typing', (data) => {
-                if (data?.targetUserId) {
+                if (data?.targetUserId && socket.data.userId) {
                     const senderId = socket.data.userId;
                     this.emitToUser(String(data.targetUserId), 'direct:typing', {
                         senderId,
@@ -598,9 +680,9 @@ class SocketManager {
             // ── Event: Edit Direct Message ───────────────────────────────
             socket.on('direct:edit_message', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.senderId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId || !data?.text?.trim()) {
-                        return callback?.({ success: false, error: 'messageId and text are required' });
+                        return callback?.({ success: false, error: 'Authentication, messageId and text are required' });
                     }
                     const updated = await message_service_1.messageService.editMessage(String(uid), String(data.messageId), String(data.text), socket.id);
                     callback?.({ success: true, message: updated });
@@ -613,9 +695,9 @@ class SocketManager {
             // ── Event: Unsend Direct Message (both sides) ────────────────
             socket.on('direct:unsend_message', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.senderId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId) {
-                        return callback?.({ success: false, error: 'messageId is required' });
+                        return callback?.({ success: false, error: 'Authentication and messageId are required' });
                     }
                     const result = await message_service_1.messageService.unsendMessage(String(uid), String(data.messageId), socket.id);
                     callback?.(result);
@@ -628,9 +710,9 @@ class SocketManager {
             // ── Event: Delete Direct Message for Me ──────────────────────
             socket.on('direct:delete_for_me', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.userId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId) {
-                        return callback?.({ success: false, error: 'messageId is required' });
+                        return callback?.({ success: false, error: 'Authentication and messageId are required' });
                     }
                     const result = await message_service_1.messageService.deleteMessageForMe(String(uid), String(data.messageId), socket.id);
                     callback?.(result);
@@ -643,9 +725,9 @@ class SocketManager {
             // ── Event: Delete Conversation ('me' | 'both') ───────────────
             socket.on('direct:delete_chat', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.userId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.partnerId) {
-                        return callback?.({ success: false, error: 'partnerId is required' });
+                        return callback?.({ success: false, error: 'Authentication and partnerId are required' });
                     }
                     const scope = data.scope === 'me' ? 'me' : 'both';
                     const result = await message_service_1.messageService.deleteConversation(String(uid), String(data.partnerId), scope, socket.id);
@@ -656,13 +738,31 @@ class SocketManager {
                     callback?.({ success: false, error: err.message || 'Failed to delete conversation' });
                 }
             });
-            // ── Event: Group Messaging (Public Community Groups e.g. Telugu) ──
-            socket.on('group:join', (data) => {
-                const gid = data?.groupId || 'telugu';
-                socket.join(`group_${gid}`);
+            // ── Event: Group Messaging (Opt-in Membership Enforced) ──
+            socket.on('group:join', async (data, callback) => {
+                const gid = (data?.groupId || 'telugu').toLowerCase().trim();
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid) {
+                    socket.leave(`group_${gid}`);
+                    callback?.({ success: false, code: 'GROUP_MEMBERSHIP_REQUIRED', error: 'Login and join group first' });
+                    return;
+                }
+                try {
+                    const isMember = await group_message_service_1.groupMessageService.isUserGroupMember(gid, uid);
+                    if (!isMember) {
+                        socket.leave(`group_${gid}`);
+                        callback?.({ success: false, code: 'GROUP_MEMBERSHIP_REQUIRED', error: 'Join group before receiving messages' });
+                        return;
+                    }
+                    socket.join(`group_${gid}`);
+                    callback?.({ success: true, groupId: gid });
+                }
+                catch {
+                    callback?.({ success: false, error: 'Failed to join group socket room' });
+                }
             });
             socket.on('group:leave', (data) => {
-                const gid = data?.groupId || 'telugu';
+                const gid = (data?.groupId || 'telugu').toLowerCase().trim();
                 socket.leave(`group_${gid}`);
             });
             socket.on('group:message', async (data, callback) => {
@@ -673,9 +773,9 @@ class SocketManager {
                     if (!msg || (!msg.text && !msg.mediaUrl && !isRichMessage)) {
                         return callback?.({ success: false, error: 'Invalid group message payload' });
                     }
-                    const senderId = socket.data.userId || msg.senderId;
+                    const senderId = socket.data.userId;
                     if (!senderId) {
-                        return callback?.({ success: false, error: 'Sender identifier required' });
+                        return callback?.({ success: false, error: 'Unauthorized: authentication required' });
                     }
                     const savedMessage = await group_message_service_1.groupMessageService.sendGroupMessage({
                         id: msg.id,
@@ -703,9 +803,9 @@ class SocketManager {
             });
             socket.on('group:edit_message', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.senderId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId || !data?.text?.trim()) {
-                        return callback?.({ success: false, error: 'messageId and text are required' });
+                        return callback?.({ success: false, error: 'Authentication, messageId and text are required' });
                     }
                     const updated = await group_message_service_1.groupMessageService.editGroupMessage(String(uid), String(data.messageId), String(data.text));
                     callback?.({ success: true, message: updated });
@@ -717,9 +817,9 @@ class SocketManager {
             });
             socket.on('group:unsend_message', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.userId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId) {
-                        return callback?.({ success: false, error: 'messageId is required' });
+                        return callback?.({ success: false, error: 'Authentication and messageId are required' });
                     }
                     const result = await group_message_service_1.groupMessageService.unsendGroupMessage(String(uid), String(data.messageId));
                     callback?.(result);
@@ -731,9 +831,9 @@ class SocketManager {
             });
             socket.on('group:delete_for_me', async (data, callback) => {
                 try {
-                    const uid = socket.data.userId || data?.userId;
+                    const uid = socket.data.userId;
                     if (!uid || !data?.messageId) {
-                        return callback?.({ success: false, error: 'messageId is required' });
+                        return callback?.({ success: false, error: 'Authentication and messageId are required' });
                     }
                     const result = await group_message_service_1.groupMessageService.deleteGroupMessageForMe(String(uid), String(data.messageId));
                     callback?.(result);
@@ -745,28 +845,38 @@ class SocketManager {
             });
             // ── Event: Hand Raise Broadcast (0ms) ────────────────────────
             socket.on('call:hand_raise', (data) => {
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid)
+                    return;
                 const targetRoom = data?.roomName || (data?.roomId ? `community_${data.roomId}` : null);
                 if (targetRoom) {
-                    socket.to(targetRoom).emit('call:hand_raise', data);
+                    socket.to(targetRoom).emit('call:hand_raise', { ...data, userId: uid });
                 }
             });
             socket.on('community:raise_hand', (data) => {
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid)
+                    return;
                 if (data?.roomId) {
                     socket.to(`community_${data.roomId}`).emit('call:hand_raise', {
                         roomId: data.roomId,
                         roomName: `community_${data.roomId}`,
                         ...data,
+                        userId: uid,
                     });
                 }
             });
             // ── Event: Microphone Mute Status Broadcast (0ms) ────────────
             socket.on('call:mute_status', (data) => {
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid)
+                    return;
                 const targetRoom = data?.roomName || (data?.roomId ? `community_${data.roomId}` : null);
                 if (targetRoom) {
-                    socket.to(targetRoom).emit('call:mute_status', data);
+                    socket.to(targetRoom).emit('call:mute_status', { ...data, userId: uid });
                     // If muted, also clear speaking state for this user
                     if (data.isMuted) {
-                        socket.to(targetRoom).emit('call:speaking_status', { ...data, isSpeaking: false });
+                        socket.to(targetRoom).emit('call:speaking_status', { ...data, userId: uid, isSpeaking: false });
                     }
                 }
             });
@@ -774,7 +884,7 @@ class SocketManager {
             // Emitted by web VAD (real mic analysis) or native mute-change.
             // Broadcasts to all room participants so their speaking ring/wave updates.
             socket.on('call:speaking_status', (data) => {
-                const uid = socket.data.userId || data?.userId;
+                const uid = socket.data.userId;
                 const targetRoom = data?.roomName || (data?.roomId ? `community_${data.roomId}` : null);
                 if (targetRoom && uid) {
                     socket.to(targetRoom).emit('call:speaking_status', { ...data, userId: uid });
@@ -785,37 +895,63 @@ class SocketManager {
             });
             // ── Event: Join / Leave Call Socket Room ─────────────────────
             socket.on('call:join_room', (data) => {
-                if (data?.roomName) {
-                    socket.join(data.roomName);
-                    const uid = socket.data.userId;
-                    socket.to(data.roomName).emit('call:peer_joined', {
-                        roomName: data.roomName,
+                const uid = socket.data.userId ? String(socket.data.userId) : '';
+                if (!uid || !data?.roomName)
+                    return;
+                const rName = String(data.roomName).trim();
+                const isCommPrefix = rName.startsWith('circle_comm_') || rName.startsWith('community_');
+                const finishJoin = () => {
+                    socket.join(rName);
+                    socket.to(rName).emit('call:peer_joined', {
+                        roomName: rName,
                         userId: uid,
                         user: socket.data.user,
                     });
                     if (!this.socketCallRooms.has(socket.id)) {
                         this.socketCallRooms.set(socket.id, new Set());
                     }
-                    this.socketCallRooms.get(socket.id).add(data.roomName);
-                    // Also bridge community room listeners automatically
-                    const cleanId = data.roomName.replace(/^circle_comm_/, '');
-                    socket.join(`community_${cleanId}`);
-                    socket.join(`circle_comm_${cleanId}`);
-                    const canonical = room_store_service_1.communityRoomStoreService.getCanonicalId(cleanId);
-                    if (canonical && canonical !== cleanId) {
-                        socket.join(`community_${canonical}`);
-                        socket.join(`circle_comm_${canonical}`);
+                    this.socketCallRooms.get(socket.id).add(rName);
+                    if (isCommPrefix) {
+                        // Also bridge community room listeners automatically
+                        const cleanId = rName.replace(/^circle_comm_/, '').replace(/^community_/, '');
+                        socket.join(`community_${cleanId}`);
+                        socket.join(`circle_comm_${cleanId}`);
+                        const canonical = room_store_service_1.communityRoomStoreService.getCanonicalId(cleanId);
+                        if (canonical && canonical !== cleanId) {
+                            socket.join(`community_${canonical}`);
+                            socket.join(`circle_comm_${canonical}`);
+                        }
+                        if (!this.socketCommunityRooms.has(socket.id)) {
+                            this.socketCommunityRooms.set(socket.id, new Set());
+                        }
+                        this.socketCommunityRooms.get(socket.id).add(cleanId);
+                        if (canonical)
+                            this.socketCommunityRooms.get(socket.id).add(canonical);
+                        const sorted = room_store_service_1.communityRoomStoreService.getSortedParticipants(cleanId);
+                        if (sorted.length > 0) {
+                            socket.emit('community:action', { roomId: cleanId, action: 'sync', participants: sorted, memberCount: sorted.length });
+                        }
                     }
-                    if (!this.socketCommunityRooms.has(socket.id)) {
-                        this.socketCommunityRooms.set(socket.id, new Set());
-                    }
-                    this.socketCommunityRooms.get(socket.id).add(cleanId);
-                    if (canonical)
-                        this.socketCommunityRooms.get(socket.id).add(canonical);
-                    const sorted = room_store_service_1.communityRoomStoreService.getSortedParticipants(cleanId);
-                    if (sorted.length > 0) {
-                        socket.emit('community:action', { roomId: cleanId, action: 'sync', participants: sorted, memberCount: sorted.length });
-                    }
+                };
+                if (isCommPrefix) {
+                    finishJoin();
+                    return;
+                }
+                // For 1-on-1 call rooms, verify active/ringing CallSession membership when DB is connected.
+                // In non-production offline test suites (e.g. e2e-realtime without MongoDB), allow authenticated sockets to join.
+                if (mongoose_1.default.connection.readyState === 1) {
+                    Promise.resolve().then(() => __importStar(require('../repositories/call-session.repository'))).then(({ callSessionRepository }) => callSessionRepository.findByCallOrRoom(undefined, rName))
+                        .then((session) => {
+                        if (!session)
+                            return;
+                        if (String(session.callerId) === uid || String(session.targetUserId) === uid) {
+                            finishJoin();
+                        }
+                    })
+                        .catch(() => { });
+                }
+                else if (!env_1.IS_PRODUCTION) {
+                    finishJoin();
                 }
             });
             socket.on('call:leave_room', (data) => {
@@ -920,7 +1056,7 @@ class SocketManager {
                         if (this.userSocketsMap.get(uid).size === 0) {
                             this.userSocketsMap.delete(uid);
                             const now = Date.now();
-                            this.lastSeenMap.set(uid, now);
+                            this.setLastSeen(uid, now);
                             if (mongoose_1.default.connection.readyState === 1 && mongoose_1.default.Types.ObjectId.isValid(uid)) {
                                 user_model_1.UserModel.findByIdAndUpdate(uid, { lastSeen: new Date(now) }).exec().catch(() => { });
                             }

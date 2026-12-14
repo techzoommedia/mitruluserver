@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { nowController } from '../controllers/now.controller';
-import { requireAuth, optionalAuth } from '../middleware/auth.middleware';
+import { requireAuth, requireAdmin, optionalAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
@@ -15,15 +15,15 @@ router.post(['/api/now', '/api/now/', '/now', '/now/'], requireAuth, (req, res) 
 );
 
 // Status approval/rejection by admin (supports both PATCH and POST)
-router.patch(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], requireAuth, (req, res) =>
+router.patch(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], requireAuth, requireAdmin, (req, res) =>
   nowController.updateNowStatus(req, res)
 );
-router.post(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], requireAuth, (req, res) =>
+router.post(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], requireAuth, requireAdmin, (req, res) =>
   nowController.updateNowStatus(req, res)
 );
 
-// Seed news
-router.post(['/api/now/seed', '/api/now/seed/', '/now/seed', '/now/seed/'], requireAuth, (req, res) =>
+// Seed news (Admin only)
+router.post(['/api/now/seed', '/api/now/seed/', '/now/seed', '/now/seed/'], requireAuth, requireAdmin, (req, res) =>
   nowController.seedNowNews(req, res)
 );
 

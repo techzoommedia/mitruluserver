@@ -37,6 +37,32 @@ class CallSessionRepository {
         }
         return call_session_model_1.CallSessionModel.findOne(query).sort({ createdAt: -1 });
     }
+    async claimRingingSession(callId, status, extra = {}) {
+        return call_session_model_1.CallSessionModel.findOneAndUpdate({ callId, status: 'ringing' }, { $set: { status, ...extra } }, { new: true });
+    }
+    async claimEndSession(callId, roomName, durationSeconds) {
+        const filters = [];
+        if (callId)
+            filters.push({ callId });
+        if (roomName)
+            filters.push({ roomName });
+        if (filters.length === 0)
+            return null;
+        const endedAt = new Date();
+        const update = { status: 'ended', endedAt };
+        if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds >= 0) {
+            update.durationSeconds = Math.floor(durationSeconds);
+        }
+        const updated = await call_session_model_1.CallSessionModel.findOneAndUpdate({ $or: filters, status: { $in: ['ringing', 'accepted'] } }, { $set: update }, { new: true });
+        if (updated) {
+            if (typeof durationSeconds !== 'number' && updated.createdAt && !updated.durationSeconds) {
+                updated.durationSeconds = Math.max(0, Math.floor((endedAt.getTime() - new Date(updated.createdAt).getTime()) / 1000));
+                await updated.save().catch(() => { });
+            }
+            return updated;
+        }
+        return call_session_model_1.CallSessionModel.findOne({ $or: filters });
+    }
     async updateStatus(callId, status, extra = {}) {
         return call_session_model_1.CallSessionModel.findOneAndUpdate({ callId }, { status, ...extra }, { new: true });
     }

@@ -4,36 +4,67 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.reportController = exports.ReportController = void 0;
+const crypto_1 = __importDefault(require("crypto"));
 const mongoose_1 = __importDefault(require("mongoose"));
 const report_model_1 = __importDefault(require("../models/report.model"));
 const post_model_1 = __importDefault(require("../models/post.model"));
 const user_model_1 = __importDefault(require("../models/user.model"));
+const ALLOWED_TARGET_TYPES = new Set(['post', 'comment', 'profile', 'message', 'call', 'story']);
+const ALLOWED_SEVERITIES = new Set(['red', 'orange', 'yellow', 'blue', 'grey']);
+const ALLOWED_STATUSES = new Set([
+    'pending',
+    'hidden_pending_review',
+    'escalated',
+    'resolved',
+    'dismissed',
+    'appealed',
+]);
 class ReportController {
     async createReport(req, res) {
         try {
-            const { targetType = 'post', targetId, severity = 'blue', category, categoryLabel = '', categoryLabelTe = '', reasonDetails = '', } = req.body;
+            const reporterId = req.userId;
+            if (!reporterId || !mongoose_1.default.Types.ObjectId.isValid(reporterId)) {
+                res.status(401).json({ error: 'Authentication required' });
+                return;
+            }
+            const { targetType = 'post', targetId, severity = 'blue', category, categoryLabel = '', categoryLabelTe = '', reasonDetails = '', } = req.body || {};
             if (!targetId || !category) {
                 res.status(400).json({ error: 'Target ID and category are required' });
                 return;
             }
-            const reporterId = req.userId;
-            let reporterDetails = {
-                name: 'Mitrulu Member',
-                handle: 'anonymous_user',
-                mitraId: '',
-                email: '',
-            };
-            if (reporterId && mongoose_1.default.Types.ObjectId.isValid(reporterId)) {
-                const u = await user_model_1.default.findById(reporterId).select('name handle mitraId email').lean();
-                if (u) {
-                    reporterDetails = {
-                        name: u.name || 'Mitrulu Member',
-                        handle: u.handle || u.mitraId || 'user',
-                        mitraId: u.mitraId || '',
-                        email: u.email || '',
-                    };
-                }
+            const cleanTargetType = ALLOWED_TARGET_TYPES.has(targetType) ? targetType : 'post';
+            const cleanSeverity = ALLOWED_SEVERITIES.has(severity) ? severity : 'blue';
+            const cleanTargetId = String(targetId).trim();
+            const reporterOid = new mongoose_1.default.Types.ObjectId(reporterId);
+            // Deduplicate repeat reports by same user on same target
+            const existingReport = await report_model_1.default.findOne({
+                reporterId: reporterOid,
+                targetType: cleanTargetType,
+                targetId: cleanTargetId,
+            })
+                .select('reportNumber status')
+                .lean();
+            if (existingReport) {
+                res.status(200).json({
+                    success: true,
+                    reportNumber: existingReport.reportNumber,
+                    status: existingReport.status,
+                    alreadyReported: true,
+                    message: 'మీరు ఇప్పటికే ఈ అంశాన్ని నివేదించారు (Already reported)',
+                });
+                return;
             }
+            const u = await user_model_1.default.findById(reporterOid).select('name handle mitraId email').lean();
+            if (!u) {
+                res.status(401).json({ error: 'Reporter account not found' });
+                return;
+            }
+            const reporterDetails = {
+                name: u.name || 'Mitrulu Member',
+                handle: u.handle || u.mitraId || 'user',
+                mitraId: u.mitraId || '',
+                email: u.email || '',
+            };
             let reportedUserId = null;
             let reportedUserDetails = {
                 name: 'Unknown Creator',
@@ -41,9 +72,9 @@ class ReportController {
                 mitraId: '',
                 avatar: '',
             };
-            if (targetType === 'post') {
-                const targetPost = await post_model_1.default.findById(targetId).populate('author').lean();
-                if (targetPost && targetPost.author) {
+            if (cleanTargetType === 'post' && mongoose_1.default.Types.ObjectId.isValid(cleanTargetId)) {
+                const targetPost = await post_model_1.default.findById(cleanTargetId).populate('author', 'name teluguName handle mitraId avatar').lean();
+                if (targetPost?.author) {
                     const author = targetPost.author;
                     reportedUserId = author._id;
                     reportedUserDetails = {
@@ -54,48 +85,52 @@ class ReportController {
                     };
                 }
             }
-            else if (targetType === 'profile') {
-                if (mongoose_1.default.Types.ObjectId.isValid(targetId)) {
-                    const targetUser = await user_model_1.default.findById(targetId).lean();
-                    if (targetUser) {
-                        reportedUserId = targetUser._id;
-                        reportedUserDetails = {
-                            name: targetUser.name || targetUser.teluguName || 'Creator',
-                            handle: targetUser.handle || targetUser.mitraId || 'creator',
-                            mitraId: targetUser.mitraId || '',
-                            avatar: targetUser.avatar || '',
-                        };
-                    }
+            else if (cleanTargetType === 'profile' && mongoose_1.default.Types.ObjectId.isValid(cleanTargetId)) {
+                const targetUser = await user_model_1.default.findById(cleanTargetId).select('name teluguName handle mitraId avatar').lean();
+                if (targetUser) {
+                    reportedUserId = targetUser._id;
+                    reportedUserDetails = {
+                        name: targetUser.name || targetUser.teluguName || 'Creator',
+                        handle: targetUser.handle || targetUser.mitraId || 'creator',
+                        mitraId: targetUser.mitraId || '',
+                        avatar: targetUser.avatar || '',
+                    };
                 }
             }
-            const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
-            const reportNumber = `REP-${Date.now()}-${randomSuffix}`;
+            const reportNumber = `REP-${Date.now()}-${crypto_1.default.randomBytes(3).toString('hex').toUpperCase()}`;
             const report = new report_model_1.default({
                 reportNumber,
-                targetType: targetType,
-                targetId: String(targetId),
-                reporterId: reporterId && mongoose_1.default.Types.ObjectId.isValid(reporterId) ? new mongoose_1.default.Types.ObjectId(reporterId) : undefined,
+                targetType: cleanTargetType,
+                targetId: cleanTargetId,
+                reporterId: reporterOid,
                 reporterDetails,
                 reportedUserId: reportedUserId && mongoose_1.default.Types.ObjectId.isValid(reportedUserId) ? new mongoose_1.default.Types.ObjectId(reportedUserId) : undefined,
                 reportedUserDetails,
-                severity: severity,
-                category,
-                reason: reasonDetails || categoryLabel || categoryLabelTe,
-                status: severity === 'red' ? 'hidden_pending_review' : 'pending',
+                severity: cleanSeverity,
+                category: String(category).slice(0, 120),
+                reason: String(reasonDetails || categoryLabel || categoryLabelTe).slice(0, 1000),
+                status: cleanSeverity === 'red' ? 'escalated' : 'pending',
             });
             await report.save();
-            // If severe (red), automatically flag post for review
-            if (severity === 'red' && targetType === 'post') {
-                await post_model_1.default.findByIdAndUpdate(targetId, {
-                    isModerationHidden: true,
-                    moderationStatus: 'hidden_pending_review',
-                });
+            // Auto-hide posts only when >= 3 distinct severe reports accumulate, preventing 1-click grief censorship
+            let isAutoHidden = false;
+            if (cleanTargetType === 'post' && mongoose_1.default.Types.ObjectId.isValid(cleanTargetId)) {
+                const updatedPost = await post_model_1.default.findByIdAndUpdate(cleanTargetId, { $inc: { reportsCount: 1 } }, { new: true }).select('reportsCount');
+                if (cleanSeverity === 'red' && (updatedPost?.reportsCount || 0) >= 3) {
+                    await post_model_1.default.findByIdAndUpdate(cleanTargetId, {
+                        isModerationHidden: true,
+                        moderationStatus: 'hidden_pending_review',
+                    });
+                    await report_model_1.default.updateOne({ _id: report._id }, { status: 'hidden_pending_review' });
+                    isAutoHidden = true;
+                }
             }
             res.status(201).json({
                 success: true,
                 reportNumber: report.reportNumber,
                 reportId: report._id,
-                status: report.status,
+                isAutoHidden,
+                status: isAutoHidden ? 'hidden_pending_review' : report.status,
                 message: 'ఫిర్యాదు విజయవంతంగా నమోదు చేయబడింది (Report registered successfully)',
             });
         }
@@ -106,19 +141,24 @@ class ReportController {
     }
     async getReports(req, res) {
         try {
-            const { status, targetType, limit = '50', page = '1' } = req.query;
+            const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+            const rawTargetType = typeof req.query.targetType === 'string' ? req.query.targetType.trim() : '';
+            const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+            const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
             const filter = {};
-            if (status)
-                filter.status = status;
-            if (targetType)
-                filter.targetType = targetType;
-            const skip = (Math.max(1, parseInt(page, 10)) - 1) * Math.min(100, parseInt(limit, 10));
+            if (rawStatus && ALLOWED_STATUSES.has(rawStatus)) {
+                filter.status = rawStatus;
+            }
+            if (rawTargetType && ALLOWED_TARGET_TYPES.has(rawTargetType)) {
+                filter.targetType = rawTargetType;
+            }
+            const skip = (page - 1) * limit;
             const reports = await report_model_1.default.find(filter)
                 .sort({ createdAt: -1 })
                 .skip(skip)
-                .limit(Math.min(100, parseInt(limit, 10)))
+                .limit(limit)
                 .lean();
-            res.json({ success: true, reports });
+            res.json({ success: true, reports, page, limit });
         }
         catch (error) {
             console.error('Error in getReports:', error);

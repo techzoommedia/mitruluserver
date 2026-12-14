@@ -1,16 +1,16 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
-import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import { AuthenticatedRequest, isAuthorizedAdminEmail } from '../middleware/auth.middleware';
 import NowNewsModel from '../models/now.model';
 import UserModel from '../models/user.model';
+import { ADMIN_EMAIL } from '../config/env';
 
-const SUPER_ADMIN_EMAIL = 'srikanthtelkalapally888@gmail.com';
+let hasCheckedNowSeed = false;
 
 function checkIsAdmin(user: any): boolean {
   if (!user) return false;
-  if (user.email && user.email.toLowerCase().trim() === SUPER_ADMIN_EMAIL.toLowerCase()) return true;
-  if (user.isAdmin) return true;
-  if (user.role === 'admin') return true;
+  if (isAuthorizedAdminEmail(user.email)) return true;
+  if (user.isAdmin === true && user.role === 'admin') return true;
   return false;
 }
 
@@ -20,7 +20,7 @@ const SEED_ARTICLES = [
     teluguTitle: 'ఇస్రో మరో సంచలనం: త్వరలో అంతరిక్షంలో భారత స్వదేశీ స్పేస్ స్టేషన్!',
     content:
       'భారత అంతరిక్ష పరిశోధనా సంస్థ (ISRO) మరో భారీ ముందడుగు వేస్తోంది. భారతీయ అంతరిక్ష స్టేషన్ (BAS) మొదటి మాడ్యూల్‌ను 2028 నాటికి ప్రయోగించాలని లక్ష్యంగా పెట్టుకున్నట్లు ఛైర్మన్ వెల్లడించారు. గగన్‌యాన్ మిషన్ ప్రయోగాలు కూడా శరవేగంగా సాగుతున్నాయి. ప్రపంచ దేశాల్లో భారత్ అగ్రగామిగా నిలవడానికి ఈ ప్రాజెక్ట్ అత్యంత కీలకమని సైంటిస్టులు తెలిపారు.',
-    imageUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1080&auto=format&fit=crop&q=80',
+    imageUrl: '/mitrulu-full.webp',
     category: 'తాజా వార్తలు (Breaking)',
     source: 'మిత్రులు నౌ (Mitrulu Now)',
     status: 'approved',
@@ -30,7 +30,7 @@ const SEED_ARTICLES = [
     teluguTitle: 'టాటా ఐపీఎల్ 2026: హైదరాబాద్ ఉప్పల్ స్టేడియంలో సన్‌రైజర్స్ తుపాను బ్యాటింగ్!',
     content:
       'ఉప్పల్ రాజీవ్ గాంధీ స్టేడియంలో సన్‌రైజర్స్ హైదరాబాద్ విధ్వంసకర ఇన్నింగ్స్ ఆడింది. కేవలం 20 ఓవర్లలోనే రికార్డు స్కోరు సాధించి అభిమానులను ఉర్రూతలూగించింది. కెప్టెన్ మరియు ఓపెనర్ల భాగస్వామ్యంతో పవర్ ప్లేలోనే 90 పైగా పరుగులు పిండుకున్నారు. ఆరెంజ్ ఆర్మీ ఫ్యాన్స్ సంబరాలు అంబరాన్నంటాయి.',
-    imageUrl: 'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=1080&auto=format&fit=crop&q=80',
+    imageUrl: '/mitrulu-full.webp',
     category: 'క్రీడలు (Sports)',
     source: 'మిత్రులు స్పోర్ట్స్ డెస్క్',
     status: 'approved',
@@ -40,7 +40,7 @@ const SEED_ARTICLES = [
     teluguTitle: 'టోలీవుడ్ బిగ్ అనౌన్స్‌మెంట్: గ్లోబల్ స్టార్ నయా పాన్-ఇండియా మూవీ టీజర్ రిలీజ్!',
     content:
       'తెలుగు సినిమా మరోసారి ప్రపంచ స్థాయిలో రికార్డులు తిరగరాయడానికి సిద్ధమవుతోంది. అత్యున్నత సాంకేతిక విలువలతో, హాలీవుడ్ స్థాయి విజువల్ ఎఫెక్ట్స్‌తో రూపుదిద్దుకున్న భారీ యాక్షన్ ఎంటర్టైనర్ టీజర్ యూట్యూబ్‌లో 24 గంటల్లోనే రికార్డు వ్యూస్ సాధించింది. సంగీత దర్శకుడి బ్యాక్‌గ్రౌండ్ స్కోర్ సోషల్ మీడియాలో ట్రెండ్ అవుతోంది.',
-    imageUrl: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1080&auto=format&fit=crop&q=80',
+    imageUrl: '/mitrulu-full.webp',
     category: 'టాలీవుడ్ (Cinema)',
     source: 'మిత్రులు మూవీస్',
     status: 'approved',
@@ -50,7 +50,7 @@ const SEED_ARTICLES = [
     teluguTitle: 'హైదరాబాద్ మెట్రో ఫేజ్-2 కు కేంద్ర కేబినెట్ ఆమోదం: కొత్త మార్గాల వివరాలు ఇవే!',
     content:
       'హైదరాబాద్ నగర ప్రయాణికులకు శుభవార్త. శంషాబాద్ ఎయిర్‌పోర్ట్ కారిడార్‌తో పాటు పాతబస్తీ, హైటెక్ సిటీ అనుసంధాన మార్గాలకు నిధులు విడుదలయ్యాయి. మొత్తం 76 కిలోమీటర్ల మేర నూతన కారిడార్లు అందుబాటులోకి రానున్నాయి. దీనితో ట్రాఫిక్ సమస్యలు గణనీయంగా తగ్గిపోతాయని అధికారులు ప్రకటించారు.',
-    imageUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=1080&auto=format&fit=crop&q=80',
+    imageUrl: '/mitrulu-full.webp',
     category: 'తెలంగాణ & ఏపీ',
     source: 'మిత్రులు న్యూస్ నెట్‌వర్క్',
     status: 'approved',
@@ -60,7 +60,7 @@ const SEED_ARTICLES = [
     teluguTitle: 'ఆర్టిఫిషియల్ ఇంటెలిజెన్స్ రంగంలో తెలుగు భాషకు పట్టాభిషేకం: గూగుల్ & భారత్ AI సంచలనం!',
     content:
       'ఇప్పుడు ఏఐ టూల్స్ అన్నీ అచ్చమైన తెలుగులో స్పష్టంగా సమాధానాలు ఇస్తున్నాయి. ప్రభుత్వ పథకాల వివరాలు, రైతులకు పంట సలహాలు, విద్యార్థులకు సిలబస్ అనువాదాలు నేరుగా గ్రామీణ తెలుగులోనే అందించే సరికొత్త వాయిస్ అసిస్టెంట్‌లు రూపుదిద్దుకున్నాయి. టెక్ ప్రపంచంలో తెలుగు ఖ్యాతి మరింత ఇనుమడించింది.',
-    imageUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1080&auto=format&fit=crop&q=80',
+    imageUrl: '/mitrulu-full.webp',
     category: 'టెక్నాలజీ (Tech)',
     source: 'మిత్రులు టెక్ డెస్క్',
     status: 'approved',
@@ -70,14 +70,14 @@ const SEED_ARTICLES = [
 export class NowController {
   async getNowNews(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const pageParam = req.query.page as string;
-      const limitParam = req.query.limit as string;
+      const parsedPage = parseInt(req.query.page as string, 10);
+      const parsedLimit = parseInt(req.query.limit as string, 10);
       const category = (req.query.category as string) || '';
       const statusParam = (req.query.status as string) || '';
       const currentUserId = req.userId;
 
-      const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : 1;
-      const limit = limitParam ? Math.min(50, Math.max(1, parseInt(limitParam, 10))) : 20;
+      const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+      const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(50, parsedLimit) : 20;
       const skip = (page - 1) * limit;
 
       let isCurrentUserAdmin = false;
@@ -111,45 +111,47 @@ export class NowController {
         query.$or = [{ status: 'approved' }, { status: { $exists: false } }];
       }
 
-      // Check if auto-seed needed when database has 0 items
-      const existingCount = await NowNewsModel.countDocuments();
-      if (existingCount === 0) {
-        // Also check if 'nownews' legacy collection has items
-        const rawDb = mongoose.connection.db;
-        let migrated = false;
-        if (rawDb) {
-          try {
-            const legacyItems = await rawDb.collection('nownews').find().toArray();
-            if (legacyItems && legacyItems.length > 0) {
-              await NowNewsModel.insertMany(legacyItems);
-              migrated = true;
-            }
-          } catch {}
-        }
-
-        if (!migrated) {
-          let authorId = currentUserDoc?._id;
-          if (!authorId) {
-            const adminUser = await UserModel.findOne({
-              $or: [{ role: 'admin' }, { isAdmin: true }, { email: SUPER_ADMIN_EMAIL }],
-            })
-              .select('_id')
-              .lean();
-            authorId = adminUser?._id || (await UserModel.findOne().select('_id').lean())?._id;
+      // Check once per process boot if auto-seed needed when database has 0 items
+      if (!hasCheckedNowSeed) {
+        hasCheckedNowSeed = true;
+        const existingCount = await NowNewsModel.countDocuments();
+        if (existingCount === 0) {
+          const rawDb = mongoose.connection.db;
+          let migrated = false;
+          if (rawDb) {
+            try {
+              const legacyItems = await rawDb.collection('nownews').find().toArray();
+              if (legacyItems && legacyItems.length > 0) {
+                await NowNewsModel.insertMany(legacyItems);
+                migrated = true;
+              }
+            } catch {}
           }
-          if (authorId) {
-            const docsToInsert = SEED_ARTICLES.map((article, idx) => ({
-              ...article,
-              author: authorId,
-              likes: [],
-              likesCount: 0,
-              comments: [],
-              commentsCount: 0,
-              sharesCount: 0,
-              viewsCount: 0,
-              createdAt: new Date(Date.now() - (idx + 1) * 1000 * 60 * 30),
-            }));
-            await NowNewsModel.insertMany(docsToInsert);
+
+          if (!migrated) {
+            let authorId = currentUserDoc?._id;
+            if (!authorId) {
+              const adminOrConditions: any[] = [{ role: 'admin', isAdmin: true }];
+              if (ADMIN_EMAIL) adminOrConditions.unshift({ email: ADMIN_EMAIL });
+              const adminUser = await UserModel.findOne({ $or: adminOrConditions })
+                .select('_id')
+                .lean();
+              authorId = adminUser?._id || (await UserModel.findOne().select('_id').lean())?._id;
+            }
+            if (authorId) {
+              const docsToInsert = SEED_ARTICLES.map((article, idx) => ({
+                ...article,
+                author: authorId,
+                likes: [],
+                likesCount: 0,
+                comments: [],
+                commentsCount: 0,
+                sharesCount: 0,
+                viewsCount: 0,
+                createdAt: new Date(Date.now() - (idx + 1) * 1000 * 60 * 30),
+              }));
+              await NowNewsModel.insertMany(docsToInsert);
+            }
           }
         }
       }
@@ -399,12 +401,18 @@ export class NowController {
 
   async seedNowNews(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      const existingCount = await NowNewsModel.countDocuments();
+      if (existingCount > 0) {
+        res.json({ success: true, count: 0, alreadySeeded: true });
+        return;
+      }
+
       const currentUserId = req.userId;
       let authorId = currentUserId && mongoose.Types.ObjectId.isValid(currentUserId) ? new mongoose.Types.ObjectId(currentUserId) : undefined;
       if (!authorId) {
-        const adminUser = await UserModel.findOne({
-          $or: [{ role: 'admin' }, { isAdmin: true }, { email: SUPER_ADMIN_EMAIL }],
-        })
+        const adminOrConditions: any[] = [{ role: 'admin', isAdmin: true }];
+        if (ADMIN_EMAIL) adminOrConditions.unshift({ email: ADMIN_EMAIL });
+        const adminUser = await UserModel.findOne({ $or: adminOrConditions })
           .select('_id')
           .lean();
         authorId = adminUser?._id || (await UserModel.findOne().select('_id').lean())?._id;
@@ -428,6 +436,7 @@ export class NowController {
       }));
 
       await NowNewsModel.insertMany(docsToInsert);
+      hasCheckedNowSeed = true;
       res.json({ success: true, count: docsToInsert.length });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -437,12 +446,16 @@ export class NowController {
   async toggleLikeNow(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid news ID' });
+        return;
+      }
       const item = await NowNewsModel.findById(id);
       if (!item) {
         res.status(404).json({ error: 'News item not found' });
@@ -470,12 +483,16 @@ export class NowController {
   async addCommentNow(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
       const { id } = req.params;
+      if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        res.status(400).json({ error: 'Invalid news ID' });
+        return;
+      }
       const { text } = req.body;
       if (!text?.trim()) {
         res.status(400).json({ error: 'Text is required' });
@@ -488,7 +505,9 @@ export class NowController {
         return;
       }
 
-      const user: any = await UserModel.findById(currentUserId).lean();
+      const user: any = await UserModel.findById(currentUserId)
+        .select('name teluguName handle mitraId avatar')
+        .lean();
       item.comments.push({
         user: new mongoose.Types.ObjectId(currentUserId),
         userName: user?.name || 'Mitrudu',

@@ -88,5 +88,9 @@ exports.PostSchema = new mongoose_1.Schema({
     },
     reportsCount: { type: Number, default: 0 },
 }, { collection: 'posts', timestamps: true });
+exports.PostSchema.index({ author: 1, createdAt: -1 });
+exports.PostSchema.index({ moderationStatus: 1, isModerationHidden: 1, createdAt: -1 });
+exports.PostSchema.index({ category: 1, createdAt: -1 });
+exports.PostSchema.index({ type: 1, createdAt: -1 });
 exports.PostModel = mongoose_1.default.models.Post || mongoose_1.default.model('Post', exports.PostSchema);
 exports.default = exports.PostModel;

@@ -18,14 +18,22 @@ class MessageService {
     async resolveUser(identifier) {
         if (!identifier)
             return null;
-        const clean = identifier.replace(/^@/, '').trim();
-        const isObjectId = clean.match(/^[0-9a-fA-F]{24}$/);
+        const clean = String(identifier).replace(/^@/, '').trim();
+        if (!clean)
+            return null;
+        const isObjectId = /^[0-9a-fA-F]{24}$/.test(clean);
+        const escapedClean = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const exactCI = new RegExp(`^${escapedClean}$`, 'i');
         const conditions = [];
         if (isObjectId)
             conditions.push({ _id: clean });
-        conditions.push({ mitraId: new RegExp(`^${clean}$`, 'i') });
-        conditions.push({ handle: new RegExp(`^${clean}$`, 'i') });
-        return user_model_1.UserModel.findOne({ $or: conditions }).lean().exec();
+        conditions.push({ mitraId: exactCI });
+        conditions.push({ handle: exactCI });
+        const query = user_model_1.UserModel.findOne({ $or: conditions });
+        if (query && typeof query.select === 'function') {
+            query.select('_id name teluguName handle mitraId avatar');
+        }
+        return query.lean().exec();
     }
     /**
      * Collect all exact + normalized identity strings for a user
@@ -153,14 +161,14 @@ class MessageService {
         ]);
         const canonicalSenderId = dbSender ? String(dbSender._id) : cleanSenderId;
         const canonicalTargetId = dbTarget ? String(dbTarget._id) : cleanTargetId;
-        const senderName = data.senderName || dbSender?.name || 'Mitrudu';
-        const senderTeluguName = data.senderTeluguName || dbSender?.teluguName || senderName;
-        const senderAvatar = data.senderAvatar || dbSender?.avatar || '';
-        const senderHandle = data.senderHandle || dbSender?.mitraId || dbSender?.handle || 'user';
-        const targetName = data.targetUserName || dbTarget?.name || 'Friend';
-        const targetTeluguName = data.targetUserTeluguName || dbTarget?.teluguName || targetName;
-        const targetAvatar = data.targetUserAvatar || dbTarget?.avatar || '';
-        const targetHandle = data.targetUserHandle || dbTarget?.mitraId || dbTarget?.handle || 'friend';
+        const senderName = dbSender?.name || data.senderName || 'Mitrudu';
+        const senderTeluguName = dbSender?.teluguName || dbSender?.name || data.senderTeluguName || senderName;
+        const senderAvatar = dbSender ? (dbSender.avatar || '') : (data.senderAvatar || '');
+        const senderHandle = dbSender?.mitraId || dbSender?.handle || data.senderHandle || 'user';
+        const targetName = dbTarget?.name || data.targetUserName || 'Friend';
+        const targetTeluguName = dbTarget?.teluguName || dbTarget?.name || data.targetUserTeluguName || targetName;
+        const targetAvatar = dbTarget ? (dbTarget.avatar || '') : (data.targetUserAvatar || '');
+        const targetHandle = dbTarget?.mitraId || dbTarget?.handle || data.targetUserHandle || 'friend';
         const convKey = (0, message_model_1.buildConversationKey)(canonicalSenderId, canonicalTargetId);
         const messageId = data.id || `dm_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const timestamp = typeof data.timestamp === 'number' ? data.timestamp : Date.now();
@@ -554,12 +562,35 @@ class MessageService {
         if (undelivered.length === 0)
             return;
         await message_repository_1.messageRepository.updateManyStatus({ targetUserId: { $in: myIdsList }, status: { $in: ['sent', 'sending'] } }, 'delivered');
-        // Group by sender and notify each sender that their messages reached destination
-        const senders = new Set(undelivered.map((m) => String(m.senderId)));
-        for (const senderId of senders) {
-            if (!senderId)
-                continue;
-            const dbSender = await this.resolveUser(senderId).catch(() => null);
+        // Batch-resolve senders and notify each sender that their messages reached destination
+        const senderIds = Array.from(new Set(undelivered.map((m) => String(m.senderId || '').trim()).filter(Boolean)));
+        if (senderIds.length === 0)
+            return;
+        const senderObjIds = senderIds.filter((id) => mongoose_1.default.Types.ObjectId.isValid(id));
+        const senderHandles = senderIds
+            .filter((id) => !mongoose_1.default.Types.ObjectId.isValid(id))
+            .map((id) => id.replace(/^@/, '').toLowerCase());
+        const senderOr = [];
+        if (senderObjIds.length > 0)
+            senderOr.push({ _id: { $in: senderObjIds } });
+        if (senderHandles.length > 0) {
+            senderOr.push({ handle: { $in: senderHandles } });
+            senderOr.push({ mitraId: { $in: senderHandles } });
+        }
+        const dbSenders = senderOr.length > 0
+            ? await user_model_1.UserModel.find({ $or: senderOr }).select('_id handle mitraId').lean().catch(() => [])
+            : [];
+        const senderMap = new Map();
+        for (const u of dbSenders) {
+            senderMap.set(String(u._id), u);
+            if (u.handle)
+                senderMap.set(String(u.handle).toLowerCase(), u);
+            if (u.mitraId)
+                senderMap.set(String(u.mitraId).toLowerCase(), u);
+        }
+        for (const senderId of senderIds) {
+            const cleanSId = senderId.replace(/^@/, '').toLowerCase();
+            const dbSender = senderMap.get(senderId) || senderMap.get(cleanSId) || null;
             this.emitToUserIdentities(senderId, dbSender, 'direct:status', {
                 targetUserId: dbSender ? String(dbSender._id) : senderId,
                 senderId: canonicalId,

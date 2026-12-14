@@ -1,7 +1,9 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { JWT_SECRET } from '../config/env';
+import mongoose from 'mongoose';
+import { IS_PRODUCTION, JWT_SECRET } from '../config/env';
 import UserModel from '../models/user.model';
+import PostModel from '../models/post.model';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 
 export class AuthController {
@@ -25,14 +27,25 @@ export class AuthController {
       const decoded: any = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
       const userId = decoded.userId || decoded.id || decoded._id;
 
-      if (!userId) {
+      if (!userId || !mongoose.Types.ObjectId.isValid(String(userId))) {
         res.status(401).json({ authenticated: false, error: 'Invalid token payload' });
         return;
       }
 
-      const user = await UserModel.findById(userId).lean();
+      const [user, postsCount]: [any, number] = await Promise.all([
+        UserModel.findById(userId)
+          .select('name teluguName email handle mitraId avatar bio teluguBio isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
+          .lean(),
+        PostModel.countDocuments({ author: userId }),
+      ]);
+
       if (!user) {
         res.status(404).json({ authenticated: false, error: 'User not found' });
+        return;
+      }
+
+      if (user.moderationStatus === 'banned') {
+        res.status(403).json({ authenticated: false, error: 'Account suspended' });
         return;
       }
 
@@ -49,18 +62,18 @@ export class AuthController {
           avatar: user.avatar || '',
           bio: user.bio || user.teluguBio || '',
           isVerified: Boolean(user.isVerified),
-          followersCount: (user as any).followersCount || 0,
-          followingCount: (user as any).followingCount || 0,
-          postsCount: (user as any).postsCount || 0,
-          coins: user.coins || 0,
-          earnedCoins: user.earnedCoins || 0,
+          followersCount: Array.isArray(user.followers) ? user.followers.length : 0,
+          followingCount: Array.isArray(user.following) ? user.following.length : 0,
+          postsCount,
+          coins: user.coins ?? 0,
+          earnedCoins: user.earnedCoins ?? 0,
           isCallActive: Boolean(user.isCallActive),
           gender: user.gender,
           profession: user.profession,
           callLanguage: user.callLanguage,
-          callRating: user.callRating || 5.0,
-          callRatingCount: user.callRatingCount || 0,
-          callRateCoins: user.callRateCoins || 0,
+          callRating: user.callRating ?? 5.0,
+          callRatingCount: user.callRatingCount ?? 0,
+          callRateCoins: user.callRateCoins ?? 500,
         },
       });
     } catch (error: any) {
@@ -68,11 +81,13 @@ export class AuthController {
     }
   }
 
-  async sendOtp(req: Request, res: Response): Promise<void> {
-    try {
-      const webBase = process.env.NEXTAUTH_URL || 'http://localhost:3000';
+  private async proxyWebAuth(req: Request, res: Response, pathname: string, fallbackError: string): Promise<void> {
+    const webBase = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const doFetch = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
       try {
-        const nextRes = await fetch(`${webBase}/api/auth/send-otp`, {
+        return await fetch(url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -80,58 +95,36 @@ export class AuthController {
             ...(req.headers['x-mitrulu-client'] ? { 'x-mitrulu-client': String(req.headers['x-mitrulu-client']) } : {}),
           },
           body: JSON.stringify(req.body),
+          signal: controller.signal,
         });
-        const data = await nextRes.json();
-        res.status(nextRes.status).json(data);
-        return;
-      } catch {
-        const liveRes = await fetch('https://www.mitrulu.in/api/auth/send-otp', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(req.body),
-        });
-        const liveData = await liveRes.json();
-        res.status(liveRes.status).json(liveData);
+      } finally {
+        clearTimeout(timer);
       }
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Failed to send OTP' });
+    };
+
+    try {
+      const nextRes = await doFetch(`${webBase}${pathname}`);
+      const data = await nextRes.json();
+      res.status(nextRes.status).json(data);
+    } catch {
+      if (IS_PRODUCTION && !webBase.includes('mitrulu.in')) {
+        try {
+          const liveRes = await doFetch(`https://www.mitrulu.in${pathname}`);
+          const liveData = await liveRes.json();
+          res.status(liveRes.status).json(liveData);
+          return;
+        } catch {}
+      }
+      res.status(502).json({ error: fallbackError });
     }
   }
 
+  async sendOtp(req: Request, res: Response): Promise<void> {
+    await this.proxyWebAuth(req, res, '/api/auth/send-otp', 'Failed to send OTP');
+  }
+
   async verifyOtp(req: Request, res: Response): Promise<void> {
-    try {
-      const webBase = process.env.NEXTAUTH_URL || 'http://localhost:3000';
-      try {
-        const nextRes = await fetch(`${webBase}/api/auth/verify-otp`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            ...(req.headers['x-mitrulu-client'] ? { 'x-mitrulu-client': String(req.headers['x-mitrulu-client']) } : {}),
-          },
-          body: JSON.stringify(req.body),
-        });
-        const data = await nextRes.json();
-        res.status(nextRes.status).json(data);
-        return;
-      } catch {
-        const liveRes = await fetch('https://www.mitrulu.in/api/auth/verify-otp', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(req.body),
-        });
-        const liveData = await liveRes.json();
-        res.status(liveRes.status).json(liveData);
-      }
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Failed to verify OTP' });
-    }
+    await this.proxyWebAuth(req, res, '/api/auth/verify-otp', 'Failed to verify OTP');
   }
 }
 

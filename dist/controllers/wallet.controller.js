@@ -4,84 +4,121 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.walletController = exports.WalletController = void 0;
+const crypto_1 = __importDefault(require("crypto"));
 const mongoose_1 = __importDefault(require("mongoose"));
+const env_1 = require("../config/env");
 const user_model_1 = __importDefault(require("../models/user.model"));
+const wallet_order_model_1 = __importDefault(require("../models/wallet-order.model"));
 const socket_manager_1 = require("../sockets/socket.manager");
+const PACKAGE_RATES = {
+    '1': { coins: 1, rupees: 1 },
+    '100': { coins: 100, rupees: 170 },
+    '500': { coins: 500, rupees: 800 },
+    '2000': { coins: 2000, rupees: 3000 },
+    '5000': { coins: 5000, rupees: 7000 },
+    '10000': { coins: 10000, rupees: 13000 },
+};
+function verifyRazorpayHmac(orderId, paymentId, signature, secret) {
+    const expected = crypto_1.default.createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
+    const bufExpected = Buffer.from(expected, 'utf8');
+    const bufSupplied = Buffer.from(signature, 'utf8');
+    if (bufExpected.length !== bufSupplied.length)
+        return false;
+    return crypto_1.default.timingSafeEqual(bufExpected, bufSupplied);
+}
 class WalletController {
     async createOrder(req, res) {
         try {
             const currentUserId = req.userId;
-            if (!currentUserId) {
-                res.status(401).json({ error: 'Authentication required' });
+            if (!currentUserId || !mongoose_1.default.Types.ObjectId.isValid(currentUserId)) {
+                res.status(401).json({ error: 'లాగిన్ అవ్వండి (Authentication required)' });
                 return;
             }
-            const { packageId, customCoins } = req.body;
-            let coins = 2000;
-            let rupees = 3000;
-            const PACKAGE_RATES = {
-                '1': { coins: 1, rupees: 1 },
-                '100': { coins: 100, rupees: 170 },
-                '500': { coins: 500, rupees: 800 },
-                '2000': { coins: 2000, rupees: 3000 },
-                '5000': { coins: 5000, rupees: 7000 },
-                '10000': { coins: 10000, rupees: 13000 },
-            };
-            if (customCoins) {
-                coins = Math.max(1, Number(customCoins));
+            if (!env_1.RAZORPAY_KEY_ID || !env_1.RAZORPAY_KEY_SECRET) {
+                res.status(503).json({ error: 'Payment gateway is not configured on server' });
+                return;
+            }
+            const { packageId, customCoins } = req.body || {};
+            let resolvedPackageId = '';
+            let coins = 0;
+            let rupees = 0;
+            if (customCoins !== undefined && customCoins !== null && customCoins !== '') {
+                const parsedCustom = Number(customCoins);
+                if (!Number.isInteger(parsedCustom) || parsedCustom <= 0 || parsedCustom > 100000) {
+                    res.status(400).json({ error: 'సరైన నాణేల సంఖ్యను ఎంచుకోండి (Valid integer 1-100000 required)' });
+                    return;
+                }
+                coins = parsedCustom;
                 rupees = Math.max(1, Math.round(coins * 1.5));
+                resolvedPackageId = `custom_${coins}`;
             }
-            else if (packageId && PACKAGE_RATES[String(packageId)]) {
-                coins = PACKAGE_RATES[String(packageId)].coins;
-                rupees = PACKAGE_RATES[String(packageId)].rupees;
+            else {
+                const pkgKey = String(packageId ?? '').trim();
+                const pkg = PACKAGE_RATES[pkgKey];
+                if (!pkg) {
+                    res.status(400).json({ error: 'చెల్లని నాణేల ప్యాకేజీ (Invalid coin package selected)' });
+                    return;
+                }
+                coins = pkg.coins;
+                rupees = pkg.rupees;
+                resolvedPackageId = pkgKey;
             }
-            else if (packageId) {
-                coins = Number(packageId) || 2000;
-                rupees = Math.max(1, Math.round(coins * 1.5));
-            }
-            const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_live_SSI6V2PjrkG5Fl';
-            const keySecret = process.env.RAZORPAY_KEY_SECRET || 'Iih3AxfFbpTQYZYiVPoMHa6i';
-            let realOrderId = `order_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            // Create official order with Razorpay API if live keys are present
-            if (keyId && keySecret && !keyId.includes('mock')) {
-                try {
-                    const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-                    const rzpResp = await fetch('https://api.razorpay.com/v1/orders', {
-                        method: 'POST',
-                        headers: {
-                            Authorization: `Basic ${auth}`,
-                            'Content-Type': 'application/json',
+            const amountPaise = rupees * 100;
+            let realOrderId = '';
+            const auth = Buffer.from(`${env_1.RAZORPAY_KEY_ID}:${env_1.RAZORPAY_KEY_SECRET}`).toString('base64');
+            try {
+                const rzpResp = await fetch('https://api.razorpay.com/v1/orders', {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Basic ${auth}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        amount: amountPaise,
+                        currency: 'INR',
+                        receipt: `rcpt_${currentUserId.slice(-6)}_${Date.now()}`,
+                        notes: {
+                            userId: currentUserId,
+                            coins,
+                            rupees,
                         },
-                        body: JSON.stringify({
-                            amount: rupees * 100,
-                            currency: 'INR',
-                            receipt: `rcpt_${currentUserId.slice(-6)}_${Date.now()}`,
-                            notes: {
-                                userId: currentUserId,
-                                coins,
-                                rupees,
-                            },
-                        }),
-                    });
-                    const rzpData = await rzpResp.json();
-                    if (rzpData?.id) {
-                        realOrderId = rzpData.id;
-                    }
-                    else {
-                        console.warn('[WalletController.createOrder] Razorpay API warning:', rzpData);
-                    }
+                    }),
+                });
+                const rzpData = await rzpResp.json();
+                if (rzpResp.ok && rzpData?.id) {
+                    realOrderId = String(rzpData.id);
                 }
-                catch (apiErr) {
-                    console.warn('[WalletController.createOrder] Failed calling Razorpay API directly:', apiErr.message);
+                else {
+                    console.warn('[WalletController.createOrder] Razorpay API rejected order:', rzpData);
                 }
             }
+            catch (apiErr) {
+                console.warn('[WalletController.createOrder] Razorpay API unreachable:', apiErr.message);
+            }
+            if (!realOrderId) {
+                if (env_1.IS_PRODUCTION) {
+                    res.status(502).json({ error: 'పేమెంట్ గేట్‌వే ఆర్డర్ సృష్టించలేకపోయాము (Unable to create Razorpay order)' });
+                    return;
+                }
+                realOrderId = `order_dev_${Date.now()}_${crypto_1.default.randomBytes(4).toString('hex')}`;
+            }
+            await wallet_order_model_1.default.create({
+                orderId: realOrderId,
+                userId: new mongoose_1.default.Types.ObjectId(currentUserId),
+                packageId: resolvedPackageId,
+                coins,
+                amountPaise,
+                currency: 'INR',
+                status: 'pending',
+            });
             res.json({
                 success: true,
                 orderId: realOrderId,
-                amount: rupees * 100,
+                amount: amountPaise,
                 currency: 'INR',
                 coins,
                 rupees,
-                keyId,
+                keyId: env_1.RAZORPAY_KEY_ID,
             });
         }
         catch (err) {
@@ -91,70 +128,119 @@ class WalletController {
     async verifyPayment(req, res) {
         try {
             const currentUserId = req.userId;
-            if (!currentUserId) {
+            if (!currentUserId || !mongoose_1.default.Types.ObjectId.isValid(currentUserId)) {
                 res.status(401).json({ error: 'Authentication required' });
                 return;
             }
-            const { coins, orderId, paymentId, razorpay_order_id, razorpay_payment_id, razorpay_signature, } = req.body;
-            const coinsNum = Number(coins) || 0;
-            const finalOrderId = razorpay_order_id || orderId;
-            const finalPaymentId = razorpay_payment_id || paymentId;
-            const user = await user_model_1.default.findById(currentUserId);
-            if (!user) {
+            if (!env_1.RAZORPAY_KEY_SECRET) {
+                res.status(503).json({ error: 'Payment gateway secret is not configured' });
+                return;
+            }
+            const { orderId, paymentId, signature, razorpay_order_id, razorpay_payment_id, razorpay_signature, } = req.body || {};
+            const finalOrderId = String(razorpay_order_id || orderId || '').trim();
+            const finalPaymentId = String(razorpay_payment_id || paymentId || '').trim();
+            const finalSignature = String(razorpay_signature || signature || '').trim();
+            if (!finalOrderId || !finalPaymentId || !finalSignature) {
+                res.status(400).json({ error: 'orderId, paymentId, and signature are required' });
+                return;
+            }
+            if (req.checkoutOrderId && req.checkoutOrderId !== finalOrderId) {
+                res.status(403).json({ error: 'Checkout token does not match orderId' });
+                return;
+            }
+            if (!verifyRazorpayHmac(finalOrderId, finalPaymentId, finalSignature, env_1.RAZORPAY_KEY_SECRET)) {
+                res.status(400).json({ error: 'చెల్లింపు సంతకం సరిపోలలేదు (Invalid payment signature)' });
+                return;
+            }
+            const claimedOrder = await wallet_order_model_1.default.findOneAndUpdate({
+                orderId: finalOrderId,
+                userId: new mongoose_1.default.Types.ObjectId(currentUserId),
+                status: 'pending',
+            }, {
+                $set: {
+                    status: 'captured',
+                    paymentId: finalPaymentId,
+                    signatureVerified: true,
+                    capturedAt: new Date(),
+                },
+            }, { new: true });
+            if (!claimedOrder) {
+                res.status(409).json({ error: 'ఆర్డర్ ఇప్పటికే ప్రాసెస్ చేయబడింది లేదా కనుగొనబడలేదు (Order already captured or invalid)' });
+                return;
+            }
+            const coinsToCredit = claimedOrder.coins;
+            const updatedUser = await user_model_1.default.findOneAndUpdate({ _id: currentUserId }, {
+                $inc: { coins: coinsToCredit },
+                $push: {
+                    coinHistory: {
+                        $each: [
+                            {
+                                type: 'credit',
+                                action: 'deposit',
+                                amount: coinsToCredit,
+                                description: `Purchased ${coinsToCredit} coins`,
+                                teluguDescription: `${coinsToCredit} నాణేలు కొనుగోలు చేసారు`,
+                                orderId: finalOrderId,
+                                paymentId: finalPaymentId,
+                                createdAt: new Date(),
+                            },
+                        ],
+                        $slice: -200,
+                    },
+                },
+            }, { new: true });
+            if (!updatedUser) {
                 res.status(404).json({ error: 'User not found' });
                 return;
             }
-            user.coins = (user.coins || 0) + coinsNum;
-            user.coinHistory = user.coinHistory || [];
-            user.coinHistory.push({
-                type: 'credit',
-                action: 'deposit',
-                amount: coinsNum,
-                balanceAfter: user.coins,
-                description: `Purchased ${coinsNum} coins`,
-                teluguDescription: `${coinsNum} నాణేలు కొనుగోలు చేసారు`,
-                orderId: finalOrderId,
-                paymentId: finalPaymentId,
-                createdAt: new Date(),
-            });
-            await user.save();
-            res.json({ success: true, coins: user.coins, newBalance: user.coins });
+            socket_manager_1.socketManager.emitToUser(currentUserId, 'coins:updated', { coins: updatedUser.coins });
+            res.json({ success: true, coins: updatedUser.coins, newBalance: updatedUser.coins });
         }
         catch (err) {
+            if (err?.code === 11000) {
+                res.status(409).json({ error: 'Duplicate payment detected (Payment already processed)' });
+                return;
+            }
             res.status(500).json({ error: err.message });
         }
     }
     async requestPayout(req, res) {
         try {
             const currentUserId = req.userId;
-            if (!currentUserId) {
+            if (!currentUserId || !mongoose_1.default.Types.ObjectId.isValid(currentUserId)) {
                 res.status(401).json({ error: 'Authentication required' });
                 return;
             }
-            const { amountCoins, upiId } = req.body;
+            const { amountCoins, upiId } = req.body || {};
             const coinsNum = Number(amountCoins);
-            if (!coinsNum || coinsNum < 100 || !upiId?.trim()) {
-                res.status(400).json({ error: 'కనీసం 100 నాణేలు మరియు చెల్లుబాటు అయ్యే UPI ID అవసరం (Min 100 coins and valid UPI required)' });
-                return;
-            }
-            const user = await user_model_1.default.findById(currentUserId);
-            if (!user || (user.coins || 0) < coinsNum) {
-                res.status(400).json({ error: 'నాణేల నిల్వ సరిపోదు (Insufficient balance)' });
+            const cleanUpi = typeof upiId === 'string' ? upiId.trim() : '';
+            if (!Number.isInteger(coinsNum) || coinsNum < 100 || coinsNum > 1_000_000 || !/^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(cleanUpi)) {
+                res.status(400).json({ error: 'కనీసం 100 నాణేలు మరియు చెల్లుబాటు అయ్యే UPI ID అవసరం (Min 100 integer coins and valid UPI required)' });
                 return;
             }
             const amountRupees = Math.round(coinsNum * 0.7); // payout rate
-            user.coins = user.coins - coinsNum;
-            user.coinsWithdrawn = (user.coinsWithdrawn || 0) + coinsNum;
-            user.payoutRequests = user.payoutRequests || [];
-            user.payoutRequests.push({
-                amountCoins: coinsNum,
-                amountRupees,
-                upiId: upiId.trim(),
-                status: 'pending',
-                requestedAt: new Date(),
-            });
-            await user.save();
-            res.json({ success: true, remainingCoins: user.coins, amountRupees });
+            const updatedUser = await user_model_1.default.findOneAndUpdate({ _id: currentUserId, coins: { $gte: coinsNum } }, {
+                $inc: { coins: -coinsNum, coinsWithdrawn: coinsNum },
+                $push: {
+                    payoutRequests: {
+                        $each: [
+                            {
+                                amountCoins: coinsNum,
+                                amountRupees,
+                                upiId: cleanUpi,
+                                status: 'pending',
+                                requestedAt: new Date(),
+                            },
+                        ],
+                        $slice: -100,
+                    },
+                },
+            }, { new: true });
+            if (!updatedUser) {
+                res.status(400).json({ error: 'నాణేల నిల్వ సరిపోదు (Insufficient balance)' });
+                return;
+            }
+            res.json({ success: true, remainingCoins: updatedUser.coins, amountRupees });
         }
         catch (err) {
             res.status(500).json({ error: err.message });
@@ -237,7 +323,7 @@ class WalletController {
             };
             const updatedSender = await user_model_1.default.findOneAndUpdate({ _id: currentUserId, coins: { $gte: parsedAmount } }, {
                 $inc: { coins: -parsedAmount },
-                $push: { coinHistory: senderTransaction },
+                $push: { coinHistory: { $each: [senderTransaction], $slice: -200 } },
             }, { new: true });
             if (!updatedSender) {
                 res.status(400).json({
@@ -261,7 +347,7 @@ class WalletController {
             try {
                 updatedRecipient = await user_model_1.default.findOneAndUpdate({ _id: recipient._id }, {
                     $inc: { coins: parsedAmount, earnedCoins: parsedAmount },
-                    $push: { coinHistory: recipientTransaction },
+                    $push: { coinHistory: { $each: [recipientTransaction], $slice: -200 } },
                 }, { new: true });
             }
             catch (creditErr) {
@@ -270,12 +356,17 @@ class WalletController {
                     $inc: { coins: parsedAmount },
                     $push: {
                         coinHistory: {
-                            type: 'credit',
-                            action: 'transfer_rollback',
-                            amount: parsedAmount,
-                            description: `Rollback ${parsedAmount} coins due to transfer failure`,
-                            teluguDescription: `లావాదేవీ విఫలమైనందున ${parsedAmount} నాణేలు తిరిగి జమ చేయబడ్డాయి`,
-                            createdAt: new Date(),
+                            $each: [
+                                {
+                                    type: 'credit',
+                                    action: 'transfer_rollback',
+                                    amount: parsedAmount,
+                                    description: `Rollback ${parsedAmount} coins due to transfer failure`,
+                                    teluguDescription: `లావాదేవీ విఫలమైనందున ${parsedAmount} నాణేలు తిరిగి జమ చేయబడ్డాయి`,
+                                    createdAt: new Date(),
+                                },
+                            ],
+                            $slice: -200,
                         },
                     },
                 });
@@ -392,7 +483,7 @@ class WalletController {
             };
             const updatedSender = await user_model_1.default.findOneAndUpdate({ _id: currentUserId, coins: { $gte: parsedCost } }, {
                 $inc: { coins: -parsedCost },
-                $push: { coinHistory: senderTransaction },
+                $push: { coinHistory: { $each: [senderTransaction], $slice: -200 } },
             }, { new: true });
             if (!updatedSender) {
                 const currentUserDoc = await user_model_1.default.findById(currentUserId).select('coins').lean();
@@ -412,15 +503,20 @@ class WalletController {
                         $inc: { coins: parsedCost, earnedCoins: parsedCost },
                         $push: {
                             coinHistory: {
-                                type: 'credit',
-                                action: 'gift_received',
-                                amount: parsedCost,
-                                senderId: senderOidStr,
-                                senderName: updatedSender.name,
-                                senderHandle: updatedSender.mitraId || updatedSender.handle || 'mitrudu',
-                                description: `Received "${displayGiftName}" gift (${parsedCost} coins) from ${updatedSender.name}`,
-                                teluguDescription: `${updatedSender.teluguName || updatedSender.name} నుండి "${displayGiftTe}" కానుక అందింది (${parsedCost} నాణేలు)`,
-                                createdAt: new Date(),
+                                $each: [
+                                    {
+                                        type: 'credit',
+                                        action: 'gift_received',
+                                        amount: parsedCost,
+                                        senderId: senderOidStr,
+                                        senderName: updatedSender.name,
+                                        senderHandle: updatedSender.mitraId || updatedSender.handle || 'mitrudu',
+                                        description: `Received "${displayGiftName}" gift (${parsedCost} coins) from ${updatedSender.name}`,
+                                        teluguDescription: `${updatedSender.teluguName || updatedSender.name} నుండి "${displayGiftTe}" కానుక అందింది (${parsedCost} నాణేలు)`,
+                                        createdAt: new Date(),
+                                    },
+                                ],
+                                $slice: -200,
                             },
                         },
                     }, { new: true });
@@ -430,12 +526,17 @@ class WalletController {
                         $inc: { coins: parsedCost },
                         $push: {
                             coinHistory: {
-                                type: 'credit',
-                                action: 'gift_rollback',
-                                amount: parsedCost,
-                                description: `Refunded ${parsedCost} coins after gift failure`,
-                                teluguDescription: `కానుక పంపడంలో లోపం వల్ల ${parsedCost} నాణేలు వాపసు చేయబడ్డాయి`,
-                                createdAt: new Date(),
+                                $each: [
+                                    {
+                                        type: 'credit',
+                                        action: 'gift_rollback',
+                                        amount: parsedCost,
+                                        description: `Refunded ${parsedCost} coins after gift failure`,
+                                        teluguDescription: `కానుక పంపడంలో లోపం వల్ల ${parsedCost} నాణేలు వాపసు చేయబడ్డాయి`,
+                                        createdAt: new Date(),
+                                    },
+                                ],
+                                $slice: -200,
                             },
                         },
                     });

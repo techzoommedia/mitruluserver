@@ -14,6 +14,7 @@ export interface ICallSession extends Document {
   targetUserAvatar?: string;
   callType: 'audio' | 'video';
   status: 'ringing' | 'accepted' | 'declined' | 'ended' | 'timeout';
+  costCoins?: number;
   durationSeconds?: number;
   rating?: number;
   feedback?: string;
@@ -43,12 +44,17 @@ export const CallSessionSchema = new Schema<ICallSession>(
       index: true,
     },
     durationSeconds: { type: Number, default: 0 },
+    costCoins: { type: Number, default: 0 },
     rating: { type: Number },
     feedback: { type: String, default: '' },
     endedAt: { type: Date },
   },
   { collection: 'callsessions', timestamps: true }
 );
+
+CallSessionSchema.index({ targetUserId: 1, status: 1, createdAt: -1 });
+CallSessionSchema.index({ callerId: 1, status: 1, createdAt: -1 });
+CallSessionSchema.index({ callerId: 1, targetUserId: 1, status: 1, createdAt: -1 });
 
 export const CallSessionModel: mongoose.Model<ICallSession> =
   (mongoose.models.CallSession as mongoose.Model<ICallSession>) ||

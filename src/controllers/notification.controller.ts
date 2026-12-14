@@ -65,11 +65,19 @@ export class NotificationController {
       }
 
       const { notificationId } = req.body;
+      const recipientOid = new mongoose.Types.ObjectId(currentUserId);
       if (notificationId) {
-        await NotificationModel.findByIdAndUpdate(notificationId, { isRead: true });
+        if (!mongoose.Types.ObjectId.isValid(String(notificationId))) {
+          res.status(400).json({ error: 'Invalid notificationId' });
+          return;
+        }
+        await NotificationModel.findOneAndUpdate(
+          { _id: new mongoose.Types.ObjectId(String(notificationId)), recipient: recipientOid },
+          { isRead: true }
+        );
       } else {
         await NotificationModel.updateMany(
-          { recipient: new mongoose.Types.ObjectId(currentUserId), isRead: false },
+          { recipient: recipientOid, isRead: false },
           { isRead: true }
         );
       }
@@ -91,20 +99,37 @@ export class NotificationController {
       }
 
       if (currentUserId && mongoose.Types.ObjectId.isValid(currentUserId)) {
-        await UserModel.findByIdAndUpdate(currentUserId, {
-          $pull: { fcmTokens: { token } },
-        });
-
-        await UserModel.findByIdAndUpdate(currentUserId, {
-          $push: {
-            fcmTokens: {
-              token,
-              platform,
-              deviceName,
-              updatedAt: new Date(),
+        const cleanPlatform = platform === 'android' || platform === 'ios' ? platform : 'web';
+        await UserModel.findByIdAndUpdate(currentUserId, [
+          {
+            $set: {
+              fcmTokens: {
+                $slice: [
+                  {
+                    $concatArrays: [
+                      {
+                        $filter: {
+                          input: { $ifNull: ['$fcmTokens', []] },
+                          as: 't',
+                          cond: { $ne: ['$$t.token', String(token)] },
+                        },
+                      },
+                      [
+                        {
+                          token: String(token),
+                          platform: cleanPlatform,
+                          deviceName: deviceName ? String(deviceName).slice(0, 80) : undefined,
+                          updatedAt: new Date(),
+                        },
+                      ],
+                    ],
+                  },
+                  -10,
+                ],
+              },
             },
           },
-        });
+        ]);
       }
 
       res.json({ success: true });
@@ -115,34 +140,39 @@ export class NotificationController {
 
   async dispatchDmPush(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      const actorIdStr = req.userId;
+      if (!actorIdStr || !mongoose.Types.ObjectId.isValid(actorIdStr)) {
+        res.status(401).json({ success: false, error: 'Authentication required' });
+        return;
+      }
+
       const { targetUserId, title, teluguTitle, body, teluguBody, message, link, data } = req.body || {};
       if (!targetUserId) {
         res.status(400).json({ success: false, error: 'targetUserId is required' });
         return;
       }
 
-      const recipient = await resolveRecipientUser(String(targetUserId));
+      const [recipient, sender] = await Promise.all([
+        resolveRecipientUser(String(targetUserId)),
+        UserModel.findById(actorIdStr).select('name teluguName handle mitraId avatar').lean(),
+      ]);
       if (!recipient?._id) {
         res.json({ success: true, deliveredCount: 0, reason: 'user_not_found' });
         return;
       }
 
       const recipientOid = new mongoose.Types.ObjectId(String(recipient._id));
-      const actorIdStr = req.userId || message?.senderId;
-      const actorOid =
-        actorIdStr && mongoose.Types.ObjectId.isValid(String(actorIdStr))
-          ? new mongoose.Types.ObjectId(String(actorIdStr))
-          : undefined;
+      const actorOid = new mongoose.Types.ObjectId(actorIdStr);
 
       const messageId = message?.id ? String(message.id) : undefined;
-      const senderName = message?.senderName || 'Mitrudu';
-      const senderTeluguName = message?.senderTeluguName || senderName;
-      const senderHandle = message?.senderHandle || '';
-      const senderAvatar = message?.senderAvatar || '';
+      const senderName = (sender as any)?.name || 'Mitrudu';
+      const senderTeluguName = (sender as any)?.teluguName || senderName;
+      const senderHandle = (sender as any)?.mitraId || (sender as any)?.handle || '';
+      const senderAvatar = (sender as any)?.avatar || '';
 
       const rawBody = String(body || message?.text || 'You received a new message');
       const shortBody = rawBody.length > 80 ? `${rawBody.slice(0, 77)}...` : rawBody;
-      const resolvedTitle = title || (message?.senderName ? `💬 ${senderName}` : 'New Message');
+      const resolvedTitle = title || `💬 ${senderName}`;
       const resolvedTeluguTitle =
         teluguTitle || (senderTeluguName ? `${senderTeluguName} నుండి సందేశం` : resolvedTitle);
       const resolvedLink =

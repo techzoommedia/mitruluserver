@@ -19,9 +19,10 @@ export class UserController {
         return;
       }
       const currentUserId = req.userId;
-      const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
-      const rawLimit = parseInt((req.query.limit as string) || '50', 10);
-      const limit = Math.min(Math.max(1, rawLimit), 100);
+      const parsedPage = parseInt((req.query.page as string) || '1', 10);
+      const parsedLimit = parseInt((req.query.limit as string) || '50', 10);
+      const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+      const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(parsedLimit, 100) : 50;
       const skip = (page - 1) * limit;
       const query = ((req.query.q || '') as string).trim();
       const type = req.query.type as string; // 'followers' | 'following'
@@ -175,14 +176,17 @@ export class UserController {
       }
 
       let user: any = null;
+      const privateExclusion = '-passwordHash -coinHistory -payoutRequests -fcmTokens -blockedUsers -moderationNotes';
       if (mongoose.Types.ObjectId.isValid(targetQuery)) {
-        user = await UserModel.findById(targetQuery).lean();
+        user = await UserModel.findById(targetQuery).select(privateExclusion).lean();
       }
       if (!user) {
         const cleanHandle = targetQuery.toLowerCase().replace(/^@/, '');
         user = await UserModel.findOne({
           $or: [{ handle: cleanHandle }, { mitraId: cleanHandle }],
-        }).lean();
+        })
+          .select(privateExclusion)
+          .lean();
       }
 
       if (!user) {
@@ -191,6 +195,7 @@ export class UserController {
       }
 
       const uid = user._id.toString();
+      const isSelf = Boolean(currentUserId && String(currentUserId) === uid);
       const postsCount = await PostModel.countDocuments({ author: user._id });
 
       let isFollowing = false;
@@ -220,9 +225,9 @@ export class UserController {
           followersCount: (user.followers || []).length,
           followingCount: (user.following || []).length,
           postsCount,
-          coins: user.coins || 0,
-          earnedCoins: user.earnedCoins || 0,
+          ...(isSelf ? { coins: user.coins || 0, earnedCoins: user.earnedCoins || 0 } : {}),
           isVerified: Boolean(user.isVerified),
+          isShielded: Boolean(user.isShielded),
           isFollowing,
           isFollower,
           friendStatus: isFollowing && isFollower ? 'friends' : isFollowing ? 'following' : 'none',
@@ -260,26 +265,59 @@ export class UserController {
         callRateCoins,
       } = req.body;
       const updateData: any = {};
-      if (name) updateData.name = name.trim();
-      if (teluguName) updateData.teluguName = teluguName.trim();
-      if (bio !== undefined) updateData.bio = bio;
-      if (teluguBio !== undefined) updateData.teluguBio = teluguBio;
-      if (location !== undefined) updateData.location = location;
-      if (avatar !== undefined) updateData.avatar = avatar;
+      if (name) updateData.name = String(name).trim().slice(0, 80);
+      if (teluguName) updateData.teluguName = String(teluguName).trim().slice(0, 80);
+      if (bio !== undefined) updateData.bio = String(bio).slice(0, 500);
+      if (teluguBio !== undefined) updateData.teluguBio = String(teluguBio).slice(0, 500);
+      if (location !== undefined) updateData.location = String(location).slice(0, 120);
+      if (avatar !== undefined) {
+        const cleanAvatar = String(avatar).trim();
+        if (cleanAvatar && !/^https?:\/\//i.test(cleanAvatar) && !cleanAvatar.startsWith('/')) {
+          res.status(400).json({ error: 'Invalid avatar URL' });
+          return;
+        }
+        updateData.avatar = cleanAvatar;
+      }
       if (isShielded !== undefined) updateData.isShielded = Boolean(isShielded);
-      if (gender !== undefined) updateData.gender = gender;
-      if (profession !== undefined) updateData.profession = profession;
-      if (callLanguage !== undefined) updateData.callLanguage = callLanguage;
-      if (callRateCoins !== undefined) updateData.callRateCoins = Number(callRateCoins);
-      if (Array.isArray(interests)) updateData.interests = interests;
+      if (gender !== undefined) updateData.gender = String(gender).slice(0, 40);
+      if (profession !== undefined) updateData.profession = String(profession).slice(0, 80);
+      if (callLanguage !== undefined) updateData.callLanguage = String(callLanguage).slice(0, 60);
+      if (callRateCoins !== undefined) {
+        const parsedRate = Number(callRateCoins);
+        if (!Number.isInteger(parsedRate) || parsedRate < 0 || parsedRate > 50000) {
+          res.status(400).json({ error: 'callRateCoins must be an integer between 0 and 50000' });
+          return;
+        }
+        updateData.callRateCoins = parsedRate;
+      }
+      if (Array.isArray(interests)) {
+        updateData.interests = interests.slice(0, 20).map((i: any) => String(i).trim()).filter(Boolean);
+      }
       if (mitraId || handle) {
-        const clean = (mitraId || handle).trim().toLowerCase().replace(/^@/, '');
+        const clean = String(mitraId || handle).trim().toLowerCase().replace(/^@/, '');
+        if (!/^[a-z0-9_]{3,30}$/.test(clean)) {
+          res.status(400).json({ error: 'Handle must be 3-30 lowercase alphanumeric or underscore characters' });
+          return;
+        }
         updateData.mitraId = clean;
         updateData.handle = clean;
       }
 
-      const updated = await UserModel.findByIdAndUpdate(currentUserId, updateData, { new: true }).lean();
-      res.json({ success: true, user: updated });
+      const updated: any = await UserModel.findByIdAndUpdate(currentUserId, updateData, { new: true })
+        .select('-passwordHash -coinHistory -payoutRequests -fcmTokens -blockedUsers -moderationNotes')
+        .lean();
+      if (!updated) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      res.json({
+        success: true,
+        user: {
+          ...updated,
+          id: String(updated._id),
+          _id: String(updated._id),
+        },
+      });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -288,46 +326,62 @@ export class UserController {
   async toggleFollow(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
-      const { targetUserId } = req.body;
-      if (!targetUserId || targetUserId === currentUserId) {
+      const { targetUserId, action } = req.body || {};
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(String(targetUserId)) || String(targetUserId) === String(currentUserId)) {
         res.status(400).json({ error: 'Invalid target user' });
         return;
       }
 
-      const me = await UserModel.findById(currentUserId);
-      const target = await UserModel.findById(targetUserId);
+      const targetIdStr = String(targetUserId);
+      const targetObjId = new mongoose.Types.ObjectId(targetIdStr);
+      const myObjId = new mongoose.Types.ObjectId(currentUserId);
+
+      const [me, target] = await Promise.all([
+        UserModel.findById(myObjId).select('following').lean(),
+        UserModel.findById(targetObjId).select('_id').lean(),
+      ]);
       if (!me || !target) {
         res.status(404).json({ error: 'User not found' });
         return;
       }
 
-      const targetObjId = new mongoose.Types.ObjectId(targetUserId);
-      const myObjId = new mongoose.Types.ObjectId(currentUserId);
+      const currentlyFollowing = (me.following || []).some((f: any) => f.toString() === targetIdStr);
+      const shouldFollow =
+        action === 'follow' ? true : action === 'unfollow' ? false : !currentlyFollowing;
 
-      const isFollowing = (me.following || []).some((f) => f.toString() === targetUserId);
+      const [updatedMe, updatedTarget]: [any, any] = await Promise.all([
+        UserModel.findByIdAndUpdate(
+          myObjId,
+          shouldFollow
+            ? { $addToSet: { following: targetObjId } }
+            : { $pull: { following: targetObjId } },
+          { new: true }
+        )
+          .select('following')
+          .lean(),
+        UserModel.findByIdAndUpdate(
+          targetObjId,
+          shouldFollow
+            ? { $addToSet: { followers: myObjId } }
+            : { $pull: { followers: myObjId } },
+          { new: true }
+        )
+          .select('followers')
+          .lean(),
+      ]);
 
-      if (isFollowing) {
-        me.following = (me.following || []).filter((f) => f.toString() !== targetUserId);
-        target.followers = (target.followers || []).filter((f) => f.toString() !== currentUserId);
-      } else {
-        me.following = me.following || [];
-        me.following.push(targetObjId);
-        target.followers = target.followers || [];
-        target.followers.push(myObjId);
-      }
-
-      await me.save();
-      await target.save();
-
+      const currentFollowingIds = (updatedMe?.following || []).map((id: any) => id.toString());
       res.json({
         success: true,
-        isFollowing: !isFollowing,
-        followersCount: target.followers.length,
+        isFollowing: shouldFollow,
+        followersCount: (updatedTarget?.followers || []).length,
+        currentUserFollowingCount: currentFollowingIds.length,
+        currentUserFollowing: currentFollowingIds,
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -337,48 +391,60 @@ export class UserController {
   async toggleFriend(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required to add friends', requiresAuth: true });
         return;
       }
 
-      const { targetUserId } = req.body;
-      if (!targetUserId || targetUserId === currentUserId) {
+      const { targetUserId, action } = req.body || {};
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(String(targetUserId)) || String(targetUserId) === String(currentUserId)) {
         res.status(400).json({ error: 'Invalid target user' });
         return;
       }
 
+      const targetIdStr = String(targetUserId);
       const currentObjectId = new mongoose.Types.ObjectId(currentUserId);
-      const targetObjectId = new mongoose.Types.ObjectId(targetUserId);
+      const targetObjectId = new mongoose.Types.ObjectId(targetIdStr);
 
-      const targetUser = await UserModel.findById(targetObjectId);
-      const currentUser = await UserModel.findById(currentObjectId);
+      const [currentUser, targetUser] = await Promise.all([
+        UserModel.findById(currentObjectId).select('friends').lean(),
+        UserModel.findById(targetObjectId).select('_id').lean(),
+      ]);
 
       if (!targetUser || !currentUser) {
         res.status(404).json({ error: 'User not found' });
         return;
       }
 
-      currentUser.friends = currentUser.friends || [];
-      targetUser.friends = targetUser.friends || [];
+      const currentlyFriend = (currentUser.friends || []).some((f: any) => f.toString() === targetIdStr);
+      const shouldBeFriend =
+        action === 'accept' || action === 'add' ? true : action === 'remove' ? false : !currentlyFriend;
 
-      const isFriend = currentUser.friends.some((f) => f.toString() === targetUserId);
-
-      if (isFriend) {
-        currentUser.friends = currentUser.friends.filter((f) => f.toString() !== targetUserId);
-        targetUser.friends = targetUser.friends.filter((f) => f.toString() !== currentUserId);
-      } else {
-        currentUser.friends.push(targetObjectId);
-        targetUser.friends.push(currentObjectId);
-      }
-
-      await currentUser.save();
-      await targetUser.save();
+      const [updatedMe]: [any, any] = await Promise.all([
+        UserModel.findByIdAndUpdate(
+          currentObjectId,
+          shouldBeFriend
+            ? { $addToSet: { friends: targetObjectId } }
+            : { $pull: { friends: targetObjectId } },
+          { new: true }
+        )
+          .select('friends')
+          .lean(),
+        UserModel.findByIdAndUpdate(
+          targetObjectId,
+          shouldBeFriend
+            ? { $addToSet: { friends: currentObjectId } }
+            : { $pull: { friends: currentObjectId } },
+          { new: true }
+        )
+          .select('_id')
+          .lean(),
+      ]);
 
       res.json({
         success: true,
-        friendStatus: !isFriend ? 'friends' : 'none',
-        friendsCount: currentUser.friends.length,
+        friendStatus: shouldBeFriend ? 'friends' : 'none',
+        friendsCount: (updatedMe?.friends || []).length,
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -388,7 +454,7 @@ export class UserController {
   async getBlocked(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
@@ -404,19 +470,19 @@ export class UserController {
   async toggleBlock(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const currentUserId = req.userId;
-      if (!currentUserId) {
+      if (!currentUserId || !mongoose.Types.ObjectId.isValid(currentUserId)) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
 
-      const { targetUserId } = req.body;
+      const { targetUserId } = req.body || {};
       const isBlock = req.body.block !== undefined ? Boolean(req.body.block) : req.body.action !== 'unblock';
-      if (!targetUserId) {
-        res.status(400).json({ error: 'Target user ID is required' });
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(String(targetUserId)) || String(targetUserId) === String(currentUserId)) {
+        res.status(400).json({ error: 'Valid target user ID is required' });
         return;
       }
 
-      const targetObjId = new mongoose.Types.ObjectId(targetUserId);
+      const targetObjId = new mongoose.Types.ObjectId(String(targetUserId));
       if (isBlock) {
         await UserModel.findByIdAndUpdate(currentUserId, {
           $addToSet: { blockedUsers: targetObjId },

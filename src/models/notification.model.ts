@@ -53,6 +53,10 @@ export const NotificationSchema = new Schema<INotification>(
   { collection: 'notifications', timestamps: true }
 );
 
+NotificationSchema.index({ recipient: 1, createdAt: -1 });
+NotificationSchema.index({ recipient: 1, isRead: 1 });
+NotificationSchema.index({ recipient: 1, 'data.messageId': 1 }, { sparse: true });
+
 export const NotificationModel: mongoose.Model<INotification> =
   (mongoose.models.Notification as mongoose.Model<INotification>) ||
   mongoose.model<INotification>('Notification', NotificationSchema);

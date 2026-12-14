@@ -61,6 +61,8 @@ exports.NowNewsSchema = new mongoose_1.Schema({
     sharesCount: { type: Number, default: 0 },
     viewsCount: { type: Number, default: 0 },
 }, { collection: 'now_news', timestamps: true });
+exports.NowNewsSchema.index({ status: 1, createdAt: -1 });
+exports.NowNewsSchema.index({ status: 1, category: 1, createdAt: -1 });
 exports.NowNewsModel = mongoose_1.default.models.NowNews ||
     mongoose_1.default.model('NowNews', exports.NowNewsSchema);
 exports.default = exports.NowNewsModel;

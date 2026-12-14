@@ -4,9 +4,10 @@ exports.groupMessageController = exports.GroupMessageController = void 0;
 const group_message_service_1 = require("../services/group-message.service");
 const message_controller_1 = require("./message.controller");
 class GroupMessageController {
-    async getGroups(_req, res) {
+    async getGroups(req, res) {
         try {
-            const groups = await group_message_service_1.groupMessageService.getGroups();
+            const viewerId = (0, message_controller_1.getAuthUserId)(req) || undefined;
+            const groups = await group_message_service_1.groupMessageService.getGroups(viewerId);
             res.status(200).json({
                 success: true,
                 groups,
@@ -17,6 +18,60 @@ class GroupMessageController {
             res.status(500).json({
                 success: false,
                 error: err.message || 'Failed to fetch groups',
+            });
+        }
+    }
+    async joinGroup(req, res) {
+        try {
+            const groupId = (req.params.groupId || req.body?.groupId || 'telugu').toLowerCase().trim();
+            const userId = (0, message_controller_1.getAuthUserId)(req);
+            if (!userId) {
+                res.status(401).json({
+                    success: false,
+                    error: 'Please log in to join this group.',
+                });
+                return;
+            }
+            const result = await group_message_service_1.groupMessageService.joinGroup(groupId, userId);
+            res.status(200).json({
+                success: true,
+                ...result,
+            });
+        }
+        catch (err) {
+            console.error('[GroupMessageController joinGroup error]:', err);
+            const status = err?.statusCode || 500;
+            res.status(status).json({
+                success: false,
+                code: err?.code,
+                error: err.message || 'Failed to join group',
+            });
+        }
+    }
+    async leaveGroup(req, res) {
+        try {
+            const groupId = (req.params.groupId || req.body?.groupId || 'telugu').toLowerCase().trim();
+            const userId = (0, message_controller_1.getAuthUserId)(req);
+            if (!userId) {
+                res.status(401).json({
+                    success: false,
+                    error: 'Unauthorized',
+                });
+                return;
+            }
+            const result = await group_message_service_1.groupMessageService.leaveGroup(groupId, userId);
+            res.status(200).json({
+                success: true,
+                ...result,
+            });
+        }
+        catch (err) {
+            console.error('[GroupMessageController leaveGroup error]:', err);
+            const status = err?.statusCode || 500;
+            res.status(status).json({
+                success: false,
+                code: err?.code,
+                error: err.message || 'Failed to leave group',
             });
         }
     }
@@ -34,9 +89,14 @@ class GroupMessageController {
             });
         }
         catch (err) {
-            console.error('[GroupMessageController getMessages error]:', err);
-            res.status(500).json({
+            const status = err?.statusCode || 500;
+            if (status >= 500) {
+                console.error('[GroupMessageController getMessages error]:', err);
+            }
+            res.status(status).json({
                 success: false,
+                code: err?.code,
+                messages: [],
                 error: err.message || 'Failed to fetch group messages',
             });
         }
@@ -47,7 +107,13 @@ class GroupMessageController {
             const page = parseInt(req.query.page, 10) || 1;
             const limit = parseInt(req.query.limit, 10) || 20;
             const q = req.query.q || '';
-            const result = await group_message_service_1.groupMessageService.getGroupMembers(groupId, { page, limit, q });
+            const viewerUserId = (0, message_controller_1.getAuthUserId)(req) || undefined;
+            const result = await group_message_service_1.groupMessageService.getGroupMembers(groupId, {
+                page,
+                limit,
+                q,
+                viewerUserId,
+            });
             res.status(200).json({
                 success: true,
                 groupId,
@@ -55,9 +121,16 @@ class GroupMessageController {
             });
         }
         catch (err) {
-            console.error('[GroupMessageController getMembers error]:', err);
-            res.status(500).json({
+            const status = err?.statusCode || 500;
+            if (status >= 500) {
+                console.error('[GroupMessageController getMembers error]:', err);
+            }
+            res.status(status).json({
                 success: false,
+                code: err?.code,
+                members: [],
+                totalMembers: 0,
+                hasMore: false,
                 error: err.message || 'Failed to fetch group members',
             });
         }
@@ -66,7 +139,7 @@ class GroupMessageController {
         try {
             const groupId = (req.params.groupId || req.body.groupId || 'telugu').toLowerCase();
             const { text, senderId, senderName, senderAvatar, senderHandle, senderTeluguName, mediaUrl, mediaType, id, timestamp, type, coinAmount, giftId, giftData, } = req.body;
-            const resolvedSenderId = senderId || (0, message_controller_1.getAuthUserId)(req);
+            const resolvedSenderId = (0, message_controller_1.getAuthUserId)(req) || senderId;
             const isRichMessage = type === 'coin_transfer' || type === 'custom_gift';
             if (!text && !mediaUrl && !isRichMessage) {
                 res.status(400).json({ success: false, error: 'Text or media is required' });
@@ -99,9 +172,13 @@ class GroupMessageController {
             });
         }
         catch (err) {
-            console.error('[GroupMessageController sendMessage error]:', err);
-            res.status(500).json({
+            const status = err?.statusCode || 500;
+            if (status >= 500) {
+                console.error('[GroupMessageController sendMessage error]:', err);
+            }
+            res.status(status).json({
                 success: false,
+                code: err?.code,
                 error: err.message || 'Failed to send group message',
             });
         }

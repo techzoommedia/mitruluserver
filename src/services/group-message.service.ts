@@ -631,15 +631,19 @@ export class GroupMessageService {
         ? String(dto.giftData?.name || dto.giftData?.teluguName || 'Telugu Gift 🎁')
         : '');
 
+    const dbSender = this.dbCheck() && dto.senderId
+      ? await messageService.resolveUser(String(dto.senderId).trim()).catch(() => null)
+      : null;
+
     try {
       created = await groupMessageRepository.createMessage({
         id: messageId,
         groupId: targetGroupId,
-        senderId: dto.senderId,
-        senderName: dto.senderName || 'Mitrulu Member',
-        senderAvatar: dto.senderAvatar || '',
-        senderHandle: dto.senderHandle || '',
-        senderTeluguName: dto.senderTeluguName || '',
+        senderId: dbSender ? String(dbSender._id) : dto.senderId,
+        senderName: dbSender?.name || dto.senderName || 'Mitrulu Member',
+        senderAvatar: dbSender ? (dbSender.avatar || '') : (dto.senderAvatar || ''),
+        senderHandle: dbSender?.mitraId || dbSender?.handle || dto.senderHandle || '',
+        senderTeluguName: dbSender?.teluguName || dbSender?.name || dto.senderTeluguName || '',
         text: resolvedText,
         mediaUrl: dto.mediaUrl || '',
         mediaType: dto.mediaType,

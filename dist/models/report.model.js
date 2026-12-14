@@ -70,5 +70,8 @@ exports.ReportSchema = new mongoose_1.Schema({
         default: 'pending',
     },
 }, { collection: 'reports', timestamps: true });
+exports.ReportSchema.index({ status: 1, severity: 1, createdAt: -1 });
+exports.ReportSchema.index({ targetType: 1, targetId: 1 });
+exports.ReportSchema.index({ reporterId: 1, targetType: 1, targetId: 1 }, { sparse: true });
 exports.ReportModel = mongoose_1.default.models.Report || mongoose_1.default.model('Report', exports.ReportSchema);
 exports.default = exports.ReportModel;

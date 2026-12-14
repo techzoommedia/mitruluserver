@@ -1,30 +1,18 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.messageController = exports.MessageController = void 0;
 exports.getAuthUserId = getAuthUserId;
-const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
-const env_1 = require("../config/env");
+const auth_middleware_1 = require("../middleware/auth.middleware");
 const message_service_1 = require("../services/message.service");
 function getAuthUserId(req) {
-    const token = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7)
-        : null;
+    const token = (0, auth_middleware_1.extractAuthToken)(req);
     if (token) {
-        try {
-            const decoded = jsonwebtoken_1.default.verify(token, env_1.JWT_SECRET, { algorithms: ['HS256'] });
-            return String(decoded.userId || decoded.id || '');
+        const decoded = (0, auth_middleware_1.verifyAuthToken)(token);
+        if (decoded) {
+            const uid = decoded.userId || decoded.id || decoded._id;
+            if (uid)
+                return String(uid);
         }
-        catch {
-            // invalid token
-        }
-    }
-    // Check header or query fallback for internal or client pairing
-    const customHeader = req.headers['x-mitrulu-userid'];
-    if (customHeader) {
-        return String(customHeader);
     }
     return null;
 }
@@ -53,8 +41,7 @@ class MessageController {
     }
     async sendMessage(req, res) {
         try {
-            const authId = getAuthUserId(req);
-            const senderId = authId || req.body.senderId;
+            const senderId = getAuthUserId(req);
             if (!senderId) {
                 res.status(401).json({ error: 'Unauthorized: Authentication required' });
                 return;

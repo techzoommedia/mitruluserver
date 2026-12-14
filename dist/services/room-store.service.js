@@ -2,13 +2,13 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.communityRoomStoreService = exports.CommunityRoomStoreService = void 0;
 const PARTICIPANT_STALE_TIMEOUT_MS = 45000;
+const EMPTY_ROOM_GC_MS = 5 * 60 * 1000;
 class CommunityRoomStoreService {
     rooms = new Map();
     roomAliases = new Map();
     registerAlias(alias, canonicalRoomId) {
         if (alias && canonicalRoomId && alias !== canonicalRoomId) {
             this.roomAliases.set(alias, canonicalRoomId);
-            // If data was already placed in alias room, merge it into canonical room
             if (this.rooms.has(alias)) {
                 const aliasRoom = this.rooms.get(alias);
                 const canonicalRoom = this.getOrCreateRoom(canonicalRoomId, aliasRoom.adminId);
@@ -32,24 +32,41 @@ class CommunityRoomStoreService {
     }
     getOrCreateRoom(roomId, initialAdminId) {
         const rId = this.resolveRoomId(roomId);
+        const now = Date.now();
         if (!this.rooms.has(rId)) {
             this.rooms.set(rId, {
                 participants: new Map(),
                 blockedUserIds: new Set(),
                 adminId: initialAdminId || '',
+                lastActivityAt: now,
             });
         }
         const room = this.rooms.get(rId);
+        room.lastActivityAt = now;
         if (initialAdminId && !room.adminId) {
             room.adminId = initialAdminId;
         }
         return room;
     }
-    pruneStale(room) {
+    pruneStale(roomId, room) {
         const now = Date.now();
         for (const [userId, participant] of room.participants.entries()) {
             if (now - participant.lastSeen > PARTICIPANT_STALE_TIMEOUT_MS) {
                 room.participants.delete(userId);
+            }
+        }
+        if (room.participants.size > 0) {
+            room.lastActivityAt = now;
+        }
+        else if (room.blockedUserIds.size === 0 && now - room.lastActivityAt > EMPTY_ROOM_GC_MS) {
+            this.rooms.delete(roomId);
+        }
+    }
+    gcIdleRooms() {
+        const now = Date.now();
+        for (const [rId, room] of this.rooms.entries()) {
+            if (room.participants.size === 0 && room.blockedUserIds.size === 0 && now - room.lastActivityAt > EMPTY_ROOM_GC_MS) {
+                this.rooms.delete(rId);
             }
         }
     }
@@ -59,10 +76,14 @@ class CommunityRoomStoreService {
         if (callerUserId && room.participants.has(callerUserId)) {
             room.participants.get(callerUserId).lastSeen = Date.now();
         }
-        this.pruneStale(room);
+        this.pruneStale(rId, room);
         return room;
     }
     join(roomId, participant) {
+        if (!roomId || !participant?.id) {
+            return { success: false, isBlocked: false, error: 'Invalid room or participant' };
+        }
+        this.gcIdleRooms();
         const rId = this.resolveRoomId(roomId);
         const room = this.getOrCreateRoom(rId, participant.id);
         if (room.blockedUserIds.has(participant.id)) {
@@ -75,7 +96,7 @@ class CommunityRoomStoreService {
             lastSeen: Date.now(),
         };
         room.participants.set(participant.id, full);
-        this.pruneStale(room);
+        this.pruneStale(rId, room);
         return { success: true, participant: full, room };
     }
     leave(roomId, userId) {
@@ -83,15 +104,18 @@ class CommunityRoomStoreService {
             return;
         const rId = this.resolveRoomId(roomId);
         const cleanUid = String(userId);
-        if (this.rooms.has(rId)) {
-            const room = this.rooms.get(rId);
-            room.participants.delete(cleanUid);
-            for (const [id, p] of room.participants.entries()) {
-                if (id === cleanUid || p.id === cleanUid || (p.handle && p.handle === cleanUid)) {
-                    room.participants.delete(id);
-                }
+        const room = this.rooms.get(rId);
+        if (!room)
+            return;
+        room.participants.delete(cleanUid);
+        for (const [id, p] of room.participants.entries()) {
+            if (id === cleanUid || p.id === cleanUid || (p.handle && p.handle === cleanUid)) {
+                room.participants.delete(id);
             }
-            this.pruneStale(room);
+        }
+        this.pruneStale(rId, room);
+        if (room.participants.size === 0 && room.blockedUserIds.size === 0) {
+            this.rooms.delete(rId);
         }
     }
     removeUserFromAllRooms(userId) {
@@ -112,7 +136,10 @@ class CommunityRoomStoreService {
                 }
             }
             if (removed) {
-                this.pruneStale(room);
+                this.pruneStale(roomId, room);
+                if (room.participants.size === 0 && room.blockedUserIds.size === 0) {
+                    this.rooms.delete(roomId);
+                }
                 affectedRooms.push(roomId);
             }
         }
@@ -122,33 +149,47 @@ class CommunityRoomStoreService {
         if (!roomId)
             return false;
         const rId = this.resolveRoomId(roomId);
-        const room = this.getOrCreateRoom(rId);
+        const room = this.rooms.get(rId);
+        if (!room)
+            return false;
         let found = false;
         if (userId && room.participants.has(userId)) {
             room.participants.get(userId).lastSeen = Date.now();
+            room.lastActivityAt = Date.now();
             found = true;
         }
-        this.pruneStale(room);
+        this.pruneStale(rId, room);
         return found;
     }
     getParticipantCount(roomId) {
         const rId = this.resolveRoomId(roomId);
-        if (!this.rooms.has(rId))
-            return 0;
         const room = this.rooms.get(rId);
-        this.pruneStale(room);
+        if (!room)
+            return 0;
+        this.pruneStale(rId, room);
         return room.participants.size;
     }
     getSortedParticipants(roomId, callerUserId) {
-        const room = this.getRoom(roomId, callerUserId);
+        const rId = this.resolveRoomId(roomId);
+        const room = this.rooms.get(rId);
+        if (!room)
+            return [];
+        if (callerUserId && room.participants.has(callerUserId)) {
+            room.participants.get(callerUserId).lastSeen = Date.now();
+        }
+        this.pruneStale(rId, room);
         const list = Array.from(room.participants.values());
         const priority = { admin: 0, host: 1, speaker: 2, listener: 3 };
         return list.sort((a, b) => (priority[a.role] ?? 4) - (priority[b.role] ?? 4));
     }
     clearRoom(roomId) {
         const rId = this.resolveRoomId(roomId);
-        if (this.rooms.has(rId)) {
-            this.rooms.get(rId).participants.clear();
+        const room = this.rooms.get(rId);
+        if (room) {
+            room.participants.clear();
+            if (room.blockedUserIds.size === 0) {
+                this.rooms.delete(rId);
+            }
         }
     }
 }

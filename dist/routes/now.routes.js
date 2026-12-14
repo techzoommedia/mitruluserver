@@ -9,10 +9,10 @@ router.get(['/api/now', '/api/now/', '/now', '/now/'], auth_middleware_1.optiona
 // Submit / Create news
 router.post(['/api/now', '/api/now/', '/now', '/now/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.createNowNews(req, res));
 // Status approval/rejection by admin (supports both PATCH and POST)
-router.patch(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.updateNowStatus(req, res));
-router.post(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.updateNowStatus(req, res));
-// Seed news
-router.post(['/api/now/seed', '/api/now/seed/', '/now/seed', '/now/seed/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.seedNowNews(req, res));
+router.patch(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => now_controller_1.nowController.updateNowStatus(req, res));
+router.post(['/api/now/:id/status', '/api/now/:id/status/', '/now/:id/status', '/now/:id/status/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => now_controller_1.nowController.updateNowStatus(req, res));
+// Seed news (Admin only)
+router.post(['/api/now/seed', '/api/now/seed/', '/now/seed', '/now/seed/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => now_controller_1.nowController.seedNowNews(req, res));
 // Like, Comment, Share
 router.post(['/api/now/:id/like', '/api/now/:id/like/', '/now/:id/like', '/now/:id/like/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.toggleLikeNow(req, res));
 router.post(['/api/now/:id/comment', '/api/now/:id/comment/', '/now/:id/comment', '/now/:id/comment/'], auth_middleware_1.requireAuth, (req, res) => now_controller_1.nowController.addCommentNow(req, res));

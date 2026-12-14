@@ -154,12 +154,16 @@ class CommunityRoomService {
             remainingCoins: user.coins || 0,
         };
     }
-    getRoomActions(roomId, callerUserId) {
+    getRoomActions(roomId, callerUserId, isAdminCaller = false) {
         if (!roomId) {
             throw new Error('roomId is required');
         }
         const room = room_store_service_1.communityRoomStoreService.getRoom(roomId, callerUserId);
         const participants = room_store_service_1.communityRoomStoreService.getSortedParticipants(roomId, callerUserId);
+        const canSeeBlocked = isAdminCaller ||
+            (Boolean(callerUserId) &&
+                (this.isUserRoomAdmin(roomId, callerUserId) ||
+                    (room.adminId && String(room.adminId).toLowerCase() === String(callerUserId).toLowerCase())));
         return {
             success: true,
             roomId,
@@ -167,11 +171,11 @@ class CommunityRoomService {
             memberCount: participants.length,
             speakingCount: participants.filter((p) => !p.isMuted).length,
             participants,
-            blockedUserIds: Array.from(room.blockedUserIds),
+            blockedUserIds: canSeeBlocked ? Array.from(room.blockedUserIds) : [],
         };
     }
     handleRoomAction(body) {
-        const { roomId, action, participant, targetUserId, actorUserId } = body;
+        const { roomId, action, participant, targetUserId, actorUserId, isPlatformAdmin, dbRoomAdmins } = body;
         if (!roomId || !action) {
             throw new Error('roomId and action are required');
         }
@@ -183,19 +187,33 @@ class CommunityRoomService {
             err.statusCode = 403;
             throw err;
         }
+        const actorLower = actorUserId ? String(actorUserId).toLowerCase() : '';
+        const isDbAdmin = Array.isArray(dbRoomAdmins) &&
+            actorLower !== '' &&
+            dbRoomAdmins.some((a) => String(a).toLowerCase() === actorLower);
+        const isAuthorizedAdmin = Boolean(isPlatformAdmin) ||
+            isDbAdmin ||
+            this.isUserRoomAdmin(roomId, actorUserId) ||
+            Boolean(room.adminId && actorLower && String(room.adminId).toLowerCase() === actorLower);
+        const requireRoomAdmin = () => {
+            if (!isAuthorizedAdmin) {
+                const err = new Error('Forbidden: Room admin privileges required for this action');
+                err.statusCode = 403;
+                throw err;
+            }
+        };
         switch (action) {
             case 'join': {
                 if (!participant || !participant.id) {
                     throw new Error('participant data required');
                 }
-                const isAdmin = this.isUserRoomAdmin(roomId, participant.id);
+                const isAdmin = Boolean(isPlatformAdmin) || isDbAdmin || this.isUserRoomAdmin(roomId, participant.id);
                 const result = room_store_service_1.communityRoomStoreService.join(roomId, {
                     id: participant.id,
                     name: participant.name || 'User',
                     teluguName: participant.teluguName,
                     handle: participant.handle || 'user',
-                    avatar: participant.avatar ||
-                        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&h=200&fit=crop',
+                    avatar: participant.avatar || '',
                     role: isAdmin ? 'admin' : (participant.role || (room.participants.size === 0 ? 'host' : 'speaker')),
                     isMuted: Boolean(participant.isMuted),
                     isRestricted: false,
@@ -212,12 +230,16 @@ class CommunityRoomService {
             }
             case 'leave': {
                 const uid = targetUserId || actorUserId;
+                if (targetUserId && actorUserId && String(targetUserId) !== String(actorUserId)) {
+                    requireRoomAdmin();
+                }
                 if (uid) {
                     room_store_service_1.communityRoomStoreService.leave(roomId, uid);
                 }
                 break;
             }
             case 'terminate': {
+                requireRoomAdmin();
                 room_store_service_1.communityRoomStoreService.clearRoom(roomId);
                 break;
             }
@@ -243,6 +265,7 @@ class CommunityRoomService {
                 break;
             }
             case 'mute': {
+                requireRoomAdmin();
                 if (!targetUserId)
                     throw new Error('targetUserId required');
                 const target = room.participants.get(targetUserId);
@@ -253,6 +276,7 @@ class CommunityRoomService {
                 break;
             }
             case 'unmute': {
+                requireRoomAdmin();
                 if (!targetUserId)
                     throw new Error('targetUserId required');
                 const target = room.participants.get(targetUserId);
@@ -263,12 +287,14 @@ class CommunityRoomService {
                 break;
             }
             case 'remove': {
+                requireRoomAdmin();
                 if (!targetUserId)
                     throw new Error('targetUserId required');
                 room_store_service_1.communityRoomStoreService.leave(roomId, targetUserId);
                 break;
             }
             case 'block': {
+                requireRoomAdmin();
                 if (!targetUserId)
                     throw new Error('targetUserId required');
                 room.blockedUserIds.add(targetUserId);

@@ -1,16 +1,16 @@
 import { Router } from 'express';
 import { uploadController } from '../controllers/upload.controller';
-import { optionalAuth } from '../middleware/auth.middleware';
+import { requireAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
-router.post(['/api/upload/sign', '/api/upload/sign/', '/upload/sign', '/upload/sign/'], optionalAuth, (req, res) =>
+router.post(['/api/upload/sign', '/api/upload/sign/', '/upload/sign', '/upload/sign/'], requireAuth, (req, res) =>
   uploadController.signUpload(req, res)
 );
-router.post(['/api/upload/process', '/api/upload/process/', '/upload/process', '/upload/process/'], optionalAuth, (req, res) =>
+router.post(['/api/upload/process', '/api/upload/process/', '/upload/process', '/upload/process/'], requireAuth, (req, res) =>
   uploadController.processUpload(req, res)
 );
-router.post(['/api/upload', '/api/upload/', '/upload', '/upload/'], optionalAuth, (req, res) =>
+router.post(['/api/upload', '/api/upload/', '/upload', '/upload/'], requireAuth, (req, res) =>
   uploadController.directUpload(req, res)
 );
 
