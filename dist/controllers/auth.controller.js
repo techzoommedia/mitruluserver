@@ -9,6 +9,7 @@ const mongoose_1 = __importDefault(require("mongoose"));
 const env_1 = require("../config/env");
 const user_model_1 = __importDefault(require("../models/user.model"));
 const post_model_1 = __importDefault(require("../models/post.model"));
+const auth_middleware_1 = require("../middleware/auth.middleware");
 class AuthController {
     async getMe(req, res) {
         try {
@@ -32,7 +33,7 @@ class AuthController {
             }
             const [user, postsCount] = await Promise.all([
                 user_model_1.default.findById(userId)
-                    .select('name teluguName email handle mitraId avatar bio teluguBio isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
+                    .select('name teluguName email handle mitraId avatar bio teluguBio role isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
                     .lean(),
                 post_model_1.default.countDocuments({ author: userId }),
             ]);
@@ -44,6 +45,7 @@ class AuthController {
                 res.status(403).json({ authenticated: false, error: 'Account suspended' });
                 return;
             }
+            const isAdminEmail = (0, auth_middleware_1.isAuthorizedAdminEmail)(user.email);
             res.json({
                 authenticated: true,
                 user: {
@@ -56,6 +58,8 @@ class AuthController {
                     mitraId: user.mitraId,
                     avatar: user.avatar || '',
                     bio: user.bio || user.teluguBio || '',
+                    role: isAdminEmail ? 'admin' : user.role === 'author' ? 'author' : 'user',
+                    isAdmin: isAdminEmail,
                     isVerified: Boolean(user.isVerified),
                     followersCount: Array.isArray(user.followers) ? user.followers.length : 0,
                     followingCount: Array.isArray(user.following) ? user.following.length : 0,

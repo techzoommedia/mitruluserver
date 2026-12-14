@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ALLOWED_ORIGINS = exports.INTERNAL_API_SECRET = exports.ADMIN_SECRET = exports.ADMIN_EMAIL = exports.RAZORPAY_KEY_SECRET = exports.RAZORPAY_KEY_ID = exports.LIVEKIT_HTTP_URL = exports.LIVEKIT_API_SECRET = exports.LIVEKIT_API_KEY = exports.LIVEKIT_URL = exports.JWT_SECRET = exports.MONGO_URI = exports.IS_PRODUCTION = exports.PORT = void 0;
+exports.ALLOWED_ORIGINS = exports.INTERNAL_API_SECRET = exports.ADMIN_EMAIL = exports.ADMIN_EMAILS = exports.RAZORPAY_KEY_SECRET = exports.RAZORPAY_KEY_ID = exports.LIVEKIT_HTTP_URL = exports.LIVEKIT_API_SECRET = exports.LIVEKIT_API_KEY = exports.LIVEKIT_URL = exports.JWT_SECRET = exports.MONGO_URI = exports.IS_PRODUCTION = exports.PORT = void 0;
 exports.isOriginAllowed = isOriginAllowed;
 const dotenv_1 = __importDefault(require("dotenv"));
 const path_1 = __importDefault(require("path"));
@@ -22,8 +22,11 @@ exports.LIVEKIT_HTTP_URL = exports.LIVEKIT_URL
     : '';
 exports.RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
 exports.RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-exports.ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-exports.ADMIN_SECRET = (process.env.ADMIN_SECRET || '').trim();
+exports.ADMIN_EMAILS = (process.env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+exports.ADMIN_EMAIL = exports.ADMIN_EMAILS[0] || '';
 exports.INTERNAL_API_SECRET = (process.env.INTERNAL_API_SECRET || '').trim();
 exports.ALLOWED_ORIGINS = (process.env.CORS_ORIGIN || 'http://localhost:3000,https://mitrulu.in,https://www.mitrulu.in,http://localhost:3001')
     .split(',')

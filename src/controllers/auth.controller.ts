@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { IS_PRODUCTION, JWT_SECRET } from '../config/env';
 import UserModel from '../models/user.model';
 import PostModel from '../models/post.model';
-import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import { AuthenticatedRequest, isAuthorizedAdminEmail } from '../middleware/auth.middleware';
 
 export class AuthController {
   async getMe(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -34,7 +34,7 @@ export class AuthController {
 
       const [user, postsCount]: [any, number] = await Promise.all([
         UserModel.findById(userId)
-          .select('name teluguName email handle mitraId avatar bio teluguBio isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
+          .select('name teluguName email handle mitraId avatar bio teluguBio role isVerified followers following coins earnedCoins isCallActive gender profession callLanguage callRating callRatingCount callRateCoins moderationStatus scheduledDeletionAt')
           .lean(),
         PostModel.countDocuments({ author: userId }),
       ]);
@@ -49,6 +49,8 @@ export class AuthController {
         return;
       }
 
+      const isAdminEmail = isAuthorizedAdminEmail(user.email);
+
       res.json({
         authenticated: true,
         user: {
@@ -61,6 +63,8 @@ export class AuthController {
           mitraId: user.mitraId,
           avatar: user.avatar || '',
           bio: user.bio || user.teluguBio || '',
+          role: isAdminEmail ? 'admin' : user.role === 'author' ? 'author' : 'user',
+          isAdmin: isAdminEmail,
           isVerified: Boolean(user.isVerified),
           followersCount: Array.isArray(user.followers) ? user.followers.length : 0,
           followingCount: Array.isArray(user.following) ? user.following.length : 0,

@@ -5,7 +5,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.adminController = exports.AdminController = void 0;
 const mongoose_1 = __importDefault(require("mongoose"));
-const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const auth_middleware_1 = require("../middleware/auth.middleware");
 const env_1 = require("../config/env");
 const user_model_1 = __importDefault(require("../models/user.model"));
@@ -17,21 +16,6 @@ class AdminController {
     isSuperAdmin(email) {
         return (0, auth_middleware_1.isAuthorizedAdminEmail)(email);
     }
-    setAdminSessionCookie(res, userId) {
-        if (!env_1.JWT_SECRET)
-            return;
-        const adminToken = jsonwebtoken_1.default.sign({ userId, adminVerified: true }, env_1.JWT_SECRET, {
-            algorithm: 'HS256',
-            expiresIn: '12h',
-        });
-        res.cookie('mitrulu_admin_session', adminToken, {
-            httpOnly: true,
-            secure: env_1.IS_PRODUCTION,
-            sameSite: 'lax',
-            path: '/',
-            maxAge: 12 * 60 * 60 * 1000,
-        });
-    }
     async checkAuth(req, res) {
         try {
             if (!req.userId) {
@@ -39,16 +23,13 @@ class AdminController {
                 return;
             }
             const dbUser = await user_model_1.default.findById(req.userId)
-                .select('email name role isAdmin moderationStatus')
+                .select('email name moderationStatus')
                 .lean();
             if (!dbUser || dbUser.moderationStatus === 'banned') {
                 res.json({ success: true, authorized: false, user: null });
                 return;
             }
-            const isAuthorized = this.isSuperAdmin(dbUser.email) || Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
-            if (isAuthorized) {
-                this.setAdminSessionCookie(res, String(dbUser._id));
-            }
+            const isAuthorized = this.isSuperAdmin(dbUser.email);
             res.json({
                 success: true,
                 authorized: isAuthorized,
@@ -76,9 +57,8 @@ class AdminController {
                 });
                 return;
             }
-            const { passcode } = req.body || {};
             const dbUser = await user_model_1.default.findById(req.userId)
-                .select('email name role isAdmin moderationStatus')
+                .select('email name moderationStatus')
                 .lean();
             if (!dbUser || dbUser.moderationStatus === 'banned') {
                 res.status(403).json({
@@ -88,34 +68,14 @@ class AdminController {
                 });
                 return;
             }
-            const isSuperAdmin = this.isSuperAdmin(dbUser.email);
-            const isRoleAdmin = Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
-            if (!isSuperAdmin && !isRoleAdmin) {
+            if (!this.isSuperAdmin(dbUser.email)) {
                 res.status(403).json({
                     success: false,
                     authorized: false,
-                    error: 'యాక్సెస్ తిరస్కరించబడింది: అడ్మిన్ అనుమతి లేదు (Administrator privileges required).',
+                    error: 'యాక్సెస్ తిరస్కరించబడింది: ADMIN_EMAIL అనుమతి లేదు (Administrator privileges required).',
                 });
                 return;
             }
-            const cleanPasscode = typeof passcode === 'string' ? passcode.trim() : '';
-            if (env_1.ADMIN_SECRET && (!cleanPasscode || !(0, auth_middleware_1.constantTimeEqual)(cleanPasscode, env_1.ADMIN_SECRET))) {
-                res.status(401).json({
-                    success: false,
-                    authorized: false,
-                    error: 'చెల్లని అడ్మిన్ పాస్‌వర్డ్ (Invalid passkey).',
-                });
-                return;
-            }
-            if (!env_1.ADMIN_SECRET && !isSuperAdmin) {
-                res.status(503).json({
-                    success: false,
-                    authorized: false,
-                    error: 'Admin passkey verification is not configured on server.',
-                });
-                return;
-            }
-            this.setAdminSessionCookie(res, String(dbUser._id));
             res.json({
                 success: true,
                 authorized: true,
@@ -225,13 +185,16 @@ class AdminController {
                 conditions.push({ isVerified: { $ne: true } });
             }
             else if (filterParam === 'admins') {
-                conditions.push({
-                    $or: [
-                        ...(env_1.ADMIN_EMAIL ? [{ email: env_1.ADMIN_EMAIL }] : []),
-                        { role: 'admin' },
-                        { isAdmin: true },
-                    ],
-                });
+                if (env_1.ADMIN_EMAILS.length > 0) {
+                    conditions.push({
+                        $or: env_1.ADMIN_EMAILS.map((addr) => ({
+                            email: new RegExp(`^${addr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+                        })),
+                    });
+                }
+                else {
+                    conditions.push({ _id: null });
+                }
             }
             const filter = conditions.length > 0 ? { $and: conditions } : {};
             const users = await user_model_1.default.find(filter)
@@ -256,8 +219,8 @@ class AdminController {
                     coins: u.coins ?? 0,
                     earnedCoins: u.earnedCoins ?? (u.coins ?? 0),
                     coinsWithdrawn: u.coinsWithdrawn ?? 0,
-                    role: u.role || (this.isSuperAdmin(u.email) ? 'admin' : 'user'),
-                    isAdmin: Boolean(u.isAdmin || this.isSuperAdmin(u.email)),
+                    role: this.isSuperAdmin(u.email) ? 'admin' : u.role === 'author' ? 'author' : 'user',
+                    isAdmin: this.isSuperAdmin(u.email),
                     followersCount: Array.isArray(u.followers) ? u.followers.length : 0,
                     followingCount: Array.isArray(u.following) ? u.following.length : 0,
                     friendsCount: Array.isArray(u.friends) ? u.friends.length : 0,

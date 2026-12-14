@@ -119,7 +119,7 @@ class CircleController {
                         .catch(() => null)
                     : Promise.resolve(null),
             ]);
-            const isPlatformAdmin = Boolean(dbActor && ((0, auth_middleware_1.isAuthorizedAdminEmail)(dbActor.email) || (dbActor.isAdmin === true && dbActor.role === 'admin')));
+            const isPlatformAdmin = Boolean(dbActor && (0, auth_middleware_1.isAuthorizedAdminEmail)(dbActor.email));
             req.body = {
                 ...(req.body || {}),
                 actorUserId: decodedUserId,

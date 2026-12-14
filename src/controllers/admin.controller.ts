@@ -1,12 +1,10 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
-import jwt from 'jsonwebtoken';
 import {
   AuthenticatedRequest,
-  constantTimeEqual,
   isAuthorizedAdminEmail,
 } from '../middleware/auth.middleware';
-import { ADMIN_EMAIL, ADMIN_SECRET, IS_PRODUCTION, JWT_SECRET } from '../config/env';
+import { ADMIN_EMAILS, IS_PRODUCTION } from '../config/env';
 import UserModel from '../models/user.model';
 import PostModel from '../models/post.model';
 import ReportModel from '../models/report.model';
@@ -20,21 +18,6 @@ export class AdminController {
     return isAuthorizedAdminEmail(email);
   }
 
-  private setAdminSessionCookie(res: Response, userId: string): void {
-    if (!JWT_SECRET) return;
-    const adminToken = jwt.sign({ userId, adminVerified: true }, JWT_SECRET, {
-      algorithm: 'HS256',
-      expiresIn: '12h',
-    });
-    res.cookie('mitrulu_admin_session', adminToken, {
-      httpOnly: true,
-      secure: IS_PRODUCTION,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 12 * 60 * 60 * 1000,
-    });
-  }
-
   async checkAuth(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       if (!req.userId) {
@@ -43,7 +26,7 @@ export class AdminController {
       }
 
       const dbUser: any = await UserModel.findById(req.userId)
-        .select('email name role isAdmin moderationStatus')
+        .select('email name moderationStatus')
         .lean();
 
       if (!dbUser || dbUser.moderationStatus === 'banned') {
@@ -51,12 +34,7 @@ export class AdminController {
         return;
       }
 
-      const isAuthorized =
-        this.isSuperAdmin(dbUser.email) || Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
-
-      if (isAuthorized) {
-        this.setAdminSessionCookie(res, String(dbUser._id));
-      }
+      const isAuthorized = this.isSuperAdmin(dbUser.email);
 
       res.json({
         success: true,
@@ -86,9 +64,8 @@ export class AdminController {
         return;
       }
 
-      const { passcode } = req.body || {};
       const dbUser: any = await UserModel.findById(req.userId)
-        .select('email name role isAdmin moderationStatus')
+        .select('email name moderationStatus')
         .lean();
 
       if (!dbUser || dbUser.moderationStatus === 'banned') {
@@ -100,37 +77,15 @@ export class AdminController {
         return;
       }
 
-      const isSuperAdmin = this.isSuperAdmin(dbUser.email);
-      const isRoleAdmin = Boolean(dbUser.isAdmin === true && dbUser.role === 'admin');
-      if (!isSuperAdmin && !isRoleAdmin) {
+      if (!this.isSuperAdmin(dbUser.email)) {
         res.status(403).json({
           success: false,
           authorized: false,
-          error: 'యాక్సెస్ తిరస్కరించబడింది: అడ్మిన్ అనుమతి లేదు (Administrator privileges required).',
+          error: 'యాక్సెస్ తిరస్కరించబడింది: ADMIN_EMAIL అనుమతి లేదు (Administrator privileges required).',
         });
         return;
       }
 
-      const cleanPasscode = typeof passcode === 'string' ? passcode.trim() : '';
-      if (ADMIN_SECRET && (!cleanPasscode || !constantTimeEqual(cleanPasscode, ADMIN_SECRET))) {
-        res.status(401).json({
-          success: false,
-          authorized: false,
-          error: 'చెల్లని అడ్మిన్ పాస్‌వర్డ్ (Invalid passkey).',
-        });
-        return;
-      }
-
-      if (!ADMIN_SECRET && !isSuperAdmin) {
-        res.status(503).json({
-          success: false,
-          authorized: false,
-          error: 'Admin passkey verification is not configured on server.',
-        });
-        return;
-      }
-
-      this.setAdminSessionCookie(res, String(dbUser._id));
       res.json({
         success: true,
         authorized: true,
@@ -252,13 +207,15 @@ export class AdminController {
       } else if (filterParam === 'unverified') {
         conditions.push({ isVerified: { $ne: true } });
       } else if (filterParam === 'admins') {
-        conditions.push({
-          $or: [
-            ...(ADMIN_EMAIL ? [{ email: ADMIN_EMAIL }] : []),
-            { role: 'admin' },
-            { isAdmin: true },
-          ],
-        });
+        if (ADMIN_EMAILS.length > 0) {
+          conditions.push({
+            $or: ADMIN_EMAILS.map((addr) => ({
+              email: new RegExp(`^${addr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+            })),
+          });
+        } else {
+          conditions.push({ _id: null });
+        }
       }
 
       const filter: any = conditions.length > 0 ? { $and: conditions } : {};
@@ -287,8 +244,8 @@ export class AdminController {
           coins: u.coins ?? 0,
           earnedCoins: u.earnedCoins ?? (u.coins ?? 0),
           coinsWithdrawn: u.coinsWithdrawn ?? 0,
-          role: u.role || (this.isSuperAdmin(u.email) ? 'admin' : 'user'),
-          isAdmin: Boolean(u.isAdmin || this.isSuperAdmin(u.email)),
+          role: this.isSuperAdmin(u.email) ? 'admin' : u.role === 'author' ? 'author' : 'user',
+          isAdmin: this.isSuperAdmin(u.email),
           followersCount: Array.isArray(u.followers) ? u.followers.length : 0,
           followingCount: Array.isArray(u.following) ? u.following.length : 0,
           friendsCount: Array.isArray(u.friends) ? u.friends.length : 0,

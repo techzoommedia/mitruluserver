@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { ADMIN_EMAIL, INTERNAL_API_SECRET, JWT_SECRET } from '../config/env';
+import { ADMIN_EMAILS, INTERNAL_API_SECRET, JWT_SECRET } from '../config/env';
 import UserModel from '../models/user.model';
 
 export interface AuthenticatedRequest extends Request {
@@ -127,8 +127,8 @@ export function requireWalletVerifyAuth(req: AuthenticatedRequest, res: Response
 }
 
 export function isAuthorizedAdminEmail(email?: string | null): boolean {
-  if (!email || !ADMIN_EMAIL) return false;
-  return email.toLowerCase().trim() === ADMIN_EMAIL;
+  if (!email || ADMIN_EMAILS.length === 0) return false;
+  return ADMIN_EMAILS.includes(email.toLowerCase().trim());
 }
 
 export async function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
@@ -139,7 +139,7 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
     }
 
     const user: any = await UserModel.findById(req.userId)
-      .select('email role isAdmin moderationStatus')
+      .select('email moderationStatus')
       .lean();
 
     if (!user || user.moderationStatus === 'banned') {
@@ -147,21 +147,9 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
       return;
     }
 
-    const isSuperAdmin = isAuthorizedAdminEmail(user.email);
-    const hasAdminRole = Boolean(user.isAdmin === true && user.role === 'admin');
-    if (!isSuperAdmin && !hasAdminRole) {
-      res.status(403).json({ success: false, error: 'Access denied: Administrator privileges required' });
+    if (!isAuthorizedAdminEmail(user.email)) {
+      res.status(403).json({ success: false, error: 'Access denied: ADMIN_EMAIL authorization required' });
       return;
-    }
-
-    // Optional elevated admin session check if a passkey session cookie or header is used alongside user auth
-    const adminCookie = extractCookieValue(req.headers.cookie, 'mitrulu_admin_session');
-    if (adminCookie) {
-      const adminPayload = verifyAuthToken(adminCookie);
-      if (adminPayload && adminPayload.adminVerified === true && String(adminPayload.userId) !== String(req.userId)) {
-        res.status(403).json({ success: false, error: 'Admin session mismatch' });
-        return;
-      }
     }
 
     req.isAdmin = true;

@@ -125,9 +125,9 @@ function requireWalletVerifyAuth(req, res, next) {
     }
 }
 function isAuthorizedAdminEmail(email) {
-    if (!email || !env_1.ADMIN_EMAIL)
+    if (!email || env_1.ADMIN_EMAILS.length === 0)
         return false;
-    return email.toLowerCase().trim() === env_1.ADMIN_EMAIL;
+    return env_1.ADMIN_EMAILS.includes(email.toLowerCase().trim());
 }
 async function requireAdmin(req, res, next) {
     try {
@@ -136,26 +136,15 @@ async function requireAdmin(req, res, next) {
             return;
         }
         const user = await user_model_1.default.findById(req.userId)
-            .select('email role isAdmin moderationStatus')
+            .select('email moderationStatus')
             .lean();
         if (!user || user.moderationStatus === 'banned') {
             res.status(403).json({ success: false, error: 'Access denied: Account not authorized' });
             return;
         }
-        const isSuperAdmin = isAuthorizedAdminEmail(user.email);
-        const hasAdminRole = Boolean(user.isAdmin === true && user.role === 'admin');
-        if (!isSuperAdmin && !hasAdminRole) {
-            res.status(403).json({ success: false, error: 'Access denied: Administrator privileges required' });
+        if (!isAuthorizedAdminEmail(user.email)) {
+            res.status(403).json({ success: false, error: 'Access denied: ADMIN_EMAIL authorization required' });
             return;
-        }
-        // Optional elevated admin session check if a passkey session cookie or header is used alongside user auth
-        const adminCookie = extractCookieValue(req.headers.cookie, 'mitrulu_admin_session');
-        if (adminCookie) {
-            const adminPayload = verifyAuthToken(adminCookie);
-            if (adminPayload && adminPayload.adminVerified === true && String(adminPayload.userId) !== String(req.userId)) {
-                res.status(403).json({ success: false, error: 'Admin session mismatch' });
-                return;
-            }
         }
         req.isAdmin = true;
         next();

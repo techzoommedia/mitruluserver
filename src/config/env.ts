@@ -21,8 +21,11 @@ export const LIVEKIT_HTTP_URL = LIVEKIT_URL
 export const RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
 export const RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
 
-export const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-export const ADMIN_SECRET = (process.env.ADMIN_SECRET || '').trim();
+export const ADMIN_EMAILS = (process.env.ADMIN_EMAIL || '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+export const ADMIN_EMAIL = ADMIN_EMAILS[0] || '';
 export const INTERNAL_API_SECRET = (process.env.INTERNAL_API_SECRET || '').trim();
 
 export const ALLOWED_ORIGINS = (

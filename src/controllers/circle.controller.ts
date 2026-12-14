@@ -121,9 +121,7 @@ export class CircleController {
           : Promise.resolve(null),
       ]);
 
-      const isPlatformAdmin = Boolean(
-        dbActor && (isAuthorizedAdminEmail(dbActor.email) || (dbActor.isAdmin === true && dbActor.role === 'admin'))
-      );
+      const isPlatformAdmin = Boolean(dbActor && isAuthorizedAdminEmail(dbActor.email));
 
       req.body = {
         ...(req.body || {}),

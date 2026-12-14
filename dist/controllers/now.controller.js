@@ -13,11 +13,7 @@ let hasCheckedNowSeed = false;
 function checkIsAdmin(user) {
     if (!user)
         return false;
-    if ((0, auth_middleware_1.isAuthorizedAdminEmail)(user.email))
-        return true;
-    if (user.isAdmin === true && user.role === 'admin')
-        return true;
-    return false;
+    return (0, auth_middleware_1.isAuthorizedAdminEmail)(user.email);
 }
 const SEED_ARTICLES = [
     {
@@ -129,12 +125,10 @@ class NowController {
                     if (!migrated) {
                         let authorId = currentUserDoc?._id;
                         if (!authorId) {
-                            const adminOrConditions = [{ role: 'admin', isAdmin: true }];
-                            if (env_1.ADMIN_EMAIL)
-                                adminOrConditions.unshift({ email: env_1.ADMIN_EMAIL });
-                            const adminUser = await user_model_1.default.findOne({ $or: adminOrConditions })
-                                .select('_id')
-                                .lean();
+                            const adminOrConditions = env_1.ADMIN_EMAILS.map((addr) => ({ email: addr }));
+                            const adminUser = adminOrConditions.length > 0
+                                ? await user_model_1.default.findOne({ $or: adminOrConditions }).select('_id').lean()
+                                : null;
                             authorId = adminUser?._id || (await user_model_1.default.findOne().select('_id').lean())?._id;
                         }
                         if (authorId) {
@@ -377,12 +371,10 @@ class NowController {
             const currentUserId = req.userId;
             let authorId = currentUserId && mongoose_1.default.Types.ObjectId.isValid(currentUserId) ? new mongoose_1.default.Types.ObjectId(currentUserId) : undefined;
             if (!authorId) {
-                const adminOrConditions = [{ role: 'admin', isAdmin: true }];
-                if (env_1.ADMIN_EMAIL)
-                    adminOrConditions.unshift({ email: env_1.ADMIN_EMAIL });
-                const adminUser = await user_model_1.default.findOne({ $or: adminOrConditions })
-                    .select('_id')
-                    .lean();
+                const adminOrConditions = env_1.ADMIN_EMAILS.map((addr) => ({ email: addr }));
+                const adminUser = adminOrConditions.length > 0
+                    ? await user_model_1.default.findOne({ $or: adminOrConditions }).select('_id').lean()
+                    : null;
                 authorId = adminUser?._id || (await user_model_1.default.findOne().select('_id').lean())?._id;
             }
             if (!authorId) {
