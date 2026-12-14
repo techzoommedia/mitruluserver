@@ -80,11 +80,14 @@ router.post(['/api/admin/logs', '/api/admin/logs/', '/admin/logs', '/admin/logs/
 router.get(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
   adminCommunityController.getCommunityRooms(req, res)
 );
+router.post(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.createCommunityRoom(req, res)
+);
 router.patch(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
   adminCommunityController.updateCommunityRoom(req, res)
 );
-router.post(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
-  adminCommunityController.updateCommunityRoom(req, res)
+router.delete(['/api/admin/community', '/api/admin/community/', '/api/admin/community/:roomId', '/admin/community', '/admin/community/:roomId'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.deleteCommunityRoom(req, res)
 );
 
 // ── Chat Groups Management ──────────────────────────────────────────────────

@@ -15,6 +15,31 @@ const socket_manager_1 = require("../sockets/socket.manager");
 function escapeRegExp(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+function normalizeRoomId(value) {
+    return value
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 64);
+}
+function parseBoundedInt(raw, fallback, min, max) {
+    const num = Number(raw);
+    if (!Number.isFinite(num))
+        return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(num)));
+}
+function normalizeTags(raw) {
+    const list = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'string'
+            ? raw.split(',')
+            : [];
+    return Array.from(new Set(list
+        .map((t) => String(t || '').trim())
+        .filter(Boolean)
+        .slice(0, 10)));
+}
 class AdminCommunityController {
     async resolveTargetUser(identifier) {
         const clean = String(identifier || '').replace(/^@/, '').trim();
@@ -166,13 +191,125 @@ class AdminCommunityController {
             });
         }
     }
+    async createCommunityRoom(req, res) {
+        try {
+            if (!(0, database_1.isDatabaseConnected)()) {
+                res.status(503).json({ success: false, error: 'Database unavailable' });
+                return;
+            }
+            const { roomId: rawRoomId, name, teluguTitle, language, type, topic, avatar, maxParticipants, costCoins, tags, admins: rawAdmins, } = req.body || {};
+            const cleanName = typeof name === 'string' ? name.trim() : '';
+            if (!cleanName) {
+                res.status(400).json({ success: false, error: 'Group English title (name) is required' });
+                return;
+            }
+            const cleanTeluguTitle = typeof teluguTitle === 'string' && teluguTitle.trim() ? teluguTitle.trim() : cleanName;
+            const requestedId = typeof rawRoomId === 'string' ? normalizeRoomId(rawRoomId) : '';
+            let resolvedRoomId = requestedId;
+            if (!resolvedRoomId) {
+                const baseSlug = normalizeRoomId(cleanName);
+                const candidate = baseSlug ? (baseSlug.startsWith('comm_') ? baseSlug : `comm_${baseSlug}`) : '';
+                resolvedRoomId = candidate && candidate.length > 5 ? candidate : `comm_${Date.now().toString(36)}`;
+            }
+            const duplicate = await community_room_repository_1.communityRoomRepository.findByRoomId(resolvedRoomId);
+            if (duplicate) {
+                if (requestedId) {
+                    res.status(409).json({ success: false, error: `Community group "${resolvedRoomId}" already exists` });
+                    return;
+                }
+                resolvedRoomId = `${resolvedRoomId.slice(0, 52)}_${Date.now().toString(36)}`;
+            }
+            const resolvedType = type === 'video' ? 'video' : 'audio';
+            const resolvedLanguage = typeof language === 'string' && language.trim() ? language.trim().slice(0, 60) : 'Telugu';
+            const resolvedTopic = typeof topic === 'string' ? topic.trim().slice(0, 400) : '';
+            const resolvedAvatar = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : '/mitrulu-logo.webp';
+            const resolvedMaxParticipants = parseBoundedInt(maxParticipants, 50, 2, 500);
+            const resolvedCostCoins = parseBoundedInt(costCoins, 0, 0, 50000);
+            const resolvedTags = normalizeTags(tags);
+            const adminIds = [];
+            const adminInputList = Array.isArray(rawAdmins)
+                ? rawAdmins
+                : typeof rawAdmins === 'string'
+                    ? rawAdmins.split(',')
+                    : [];
+            for (const entry of adminInputList) {
+                const cleanEntry = String(entry || '').trim();
+                if (!cleanEntry)
+                    continue;
+                const user = await this.resolveTargetUser(cleanEntry);
+                if (user?._id && !adminIds.includes(String(user._id))) {
+                    adminIds.push(String(user._id));
+                }
+            }
+            const created = await community_room_repository_1.communityRoomRepository.create({
+                roomId: resolvedRoomId,
+                name: cleanName,
+                teluguTitle: cleanTeluguTitle,
+                language: resolvedLanguage,
+                type: resolvedType,
+                topic: resolvedTopic,
+                avatar: resolvedAvatar,
+                isStopped: false,
+                stoppedReason: '',
+                admins: adminIds,
+                tags: resolvedTags,
+                maxParticipants: resolvedMaxParticipants,
+                costCoins: resolvedCostCoins,
+            });
+            await community_room_service_1.communityRoomService.fetchCommunityRoomsWithCounts(true).catch(() => { });
+            socket_manager_1.socketManager.broadcastCommunityRooms(true).catch(() => { });
+            const [mappedRoom] = await this.mapRoomsWithAdmins([
+                created.toObject ? created.toObject() : created,
+            ]);
+            res.status(201).json({ success: true, room: mappedRoom });
+        }
+        catch (error) {
+            console.error('[AdminCommunityController createCommunityRoom error]:', error);
+            res.status(500).json({
+                success: false,
+                error: error?.message || 'Failed to create community room',
+            });
+        }
+    }
+    async deleteCommunityRoom(req, res) {
+        try {
+            if (!(0, database_1.isDatabaseConnected)()) {
+                res.status(503).json({ success: false, error: 'Database unavailable' });
+                return;
+            }
+            const rawRoomId = String(req.params?.roomId || req.body?.roomId || req.query?.roomId || '').trim();
+            if (!rawRoomId) {
+                res.status(400).json({ success: false, error: 'roomId is required' });
+                return;
+            }
+            const existingRoom = await community_room_repository_1.communityRoomRepository.findByRoomId(rawRoomId);
+            if (!existingRoom) {
+                res.status(404).json({ success: false, error: 'Community room not found' });
+                return;
+            }
+            const canonicalRoomId = existingRoom.roomId || rawRoomId;
+            const dbRoomId = existingRoom._id ? String(existingRoom._id) : undefined;
+            this.emitRoomTermination(canonicalRoomId, dbRoomId);
+            await community_room_model_1.CommunityRoomModel.findByIdAndDelete(existingRoom._id);
+            await community_room_service_1.communityRoomService.fetchCommunityRoomsWithCounts(true).catch(() => { });
+            socket_manager_1.socketManager.broadcastCommunityRooms(true).catch(() => { });
+            res.json({ success: true, deletedRoomId: canonicalRoomId });
+        }
+        catch (error) {
+            console.error('[AdminCommunityController deleteCommunityRoom error]:', error);
+            res.status(500).json({
+                success: false,
+                error: error?.message || 'Failed to delete community room',
+            });
+        }
+    }
     async updateCommunityRoom(req, res) {
         try {
             if (!(0, database_1.isDatabaseConnected)()) {
                 res.status(503).json({ success: false, error: 'Database unavailable' });
                 return;
             }
-            const { roomId, action, targetUserId, name, teluguTitle, avatar, topic, isStopped, stoppedReason, } = req.body || {};
+            const { roomId, action, targetUserId, name, teluguTitle, language, type, avatar, topic, maxParticipants, costCoins, tags, isStopped, stoppedReason, } = req.body || {};
             if (!roomId || typeof roomId !== 'string') {
                 res.status(400).json({ success: false, error: 'roomId is required' });
                 return;
@@ -224,10 +361,23 @@ class AdminCommunityController {
                     updates.name = name.trim();
                 if (typeof teluguTitle === 'string' && teluguTitle.trim())
                     updates.teluguTitle = teluguTitle.trim();
+                if (typeof language === 'string' && language.trim())
+                    updates.language = language.trim().slice(0, 60);
+                if (type === 'audio' || type === 'video')
+                    updates.type = type;
                 if (typeof avatar === 'string')
-                    updates.avatar = avatar.trim();
+                    updates.avatar = avatar.trim() || '/mitrulu-logo.webp';
                 if (typeof topic === 'string')
-                    updates.topic = topic.trim();
+                    updates.topic = topic.trim().slice(0, 400);
+                if (maxParticipants !== undefined) {
+                    updates.maxParticipants = parseBoundedInt(maxParticipants, existingRoom.maxParticipants || 50, 2, 500);
+                }
+                if (costCoins !== undefined) {
+                    updates.costCoins = parseBoundedInt(costCoins, existingRoom.costCoins || 0, 0, 50000);
+                }
+                if (tags !== undefined) {
+                    updates.tags = normalizeTags(tags);
+                }
                 if (typeof isStopped === 'boolean') {
                     updates.isStopped = isStopped;
                     updates.stoppedReason = isStopped
