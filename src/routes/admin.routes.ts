@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { adminController } from '../controllers/admin.controller';
 import { adminGroupController } from '../controllers/admin-group.controller';
+import { adminCommunityController } from '../controllers/admin-community.controller';
 import { requireAuth, requireAdmin } from '../middleware/auth.middleware';
 
 const router = Router();
@@ -73,6 +74,17 @@ router.get(['/api/admin/logs', '/api/admin/logs/', '/admin/logs', '/admin/logs/'
 );
 router.post(['/api/admin/logs', '/api/admin/logs/', '/admin/logs', '/admin/logs/'], requireAuth, requireAdmin, (req, res) =>
   adminController.actionLogs(req, res)
+);
+
+// ── Community Circles Rooms Management ──────────────────────────────────────
+router.get(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.getCommunityRooms(req, res)
+);
+router.patch(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.updateCommunityRoom(req, res)
+);
+router.post(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.updateCommunityRoom(req, res)
 );
 
 // ── Chat Groups Management ──────────────────────────────────────────────────

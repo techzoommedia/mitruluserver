@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const admin_controller_1 = require("../controllers/admin.controller");
 const admin_group_controller_1 = require("../controllers/admin-group.controller");
+const admin_community_controller_1 = require("../controllers/admin-community.controller");
 const auth_middleware_1 = require("../middleware/auth.middleware");
 const router = (0, express_1.Router)();
 // ── Admin Session & Authentication ──────────────────────────────────────────
@@ -30,6 +31,10 @@ router.post(['/api/admin/algorithm', '/api/admin/algorithm/', '/admin/algorithm'
 // ── Telemetry & System Health Logs ──────────────────────────────────────────
 router.get(['/api/admin/logs', '/api/admin/logs/', '/admin/logs', '/admin/logs/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_controller_1.adminController.getLogs(req, res));
 router.post(['/api/admin/logs', '/api/admin/logs/', '/admin/logs', '/admin/logs/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_controller_1.adminController.actionLogs(req, res));
+// ── Community Circles Rooms Management ──────────────────────────────────────
+router.get(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_community_controller_1.adminCommunityController.getCommunityRooms(req, res));
+router.patch(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_community_controller_1.adminCommunityController.updateCommunityRoom(req, res));
+router.post(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_community_controller_1.adminCommunityController.updateCommunityRoom(req, res));
 // ── Chat Groups Management ──────────────────────────────────────────────────
 router.get(['/api/admin/groups', '/api/admin/groups/', '/admin/groups', '/admin/groups/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_group_controller_1.adminGroupController.getGroups(req, res));
 router.post(['/api/admin/groups', '/api/admin/groups/', '/admin/groups', '/admin/groups/'], auth_middleware_1.requireAuth, auth_middleware_1.requireAdmin, (req, res) => admin_group_controller_1.adminGroupController.createGroup(req, res));
