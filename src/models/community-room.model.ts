@@ -1,5 +1,11 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export interface ICommunityRoomRestrictions {
+  listenOnly?: boolean;
+  disableVideo?: boolean;
+  verifiedOnly?: boolean;
+}
+
 export interface ICommunityRoom extends Document {
   roomId: string;
   name: string;
@@ -10,6 +16,8 @@ export interface ICommunityRoom extends Document {
   avatar: string;
   isStopped: boolean;
   stoppedReason?: string;
+  restrictions?: ICommunityRoomRestrictions;
+  blockedUsers?: string[];
   admins: string[];
   tags: string[];
   maxParticipants: number;
@@ -29,6 +37,12 @@ export const CommunityRoomSchema = new Schema<ICommunityRoom>(
     avatar: { type: String, default: '' },
     isStopped: { type: Boolean, default: false },
     stoppedReason: { type: String, default: '' },
+    restrictions: {
+      listenOnly: { type: Boolean, default: false },
+      disableVideo: { type: Boolean, default: false },
+      verifiedOnly: { type: Boolean, default: false },
+    },
+    blockedUsers: { type: [String], default: [] },
     admins: { type: [String], default: [] },
     tags: { type: [String], default: [] },
     maxParticipants: { type: Number, default: 50 },

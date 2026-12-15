@@ -86,6 +86,9 @@ router.post(['/api/admin/community', '/api/admin/community/', '/admin/community'
 router.patch(['/api/admin/community', '/api/admin/community/', '/admin/community', '/admin/community/'], requireAuth, requireAdmin, (req, res) =>
   adminCommunityController.updateCommunityRoom(req, res)
 );
+router.post(['/api/admin/community/seed', '/api/admin/community/seed/', '/admin/community/seed', '/admin/community/seed/'], requireAuth, requireAdmin, (req, res) =>
+  adminCommunityController.seedIndianLanguageRooms(req, res)
+);
 router.delete(['/api/admin/community', '/api/admin/community/', '/api/admin/community/:roomId', '/admin/community', '/admin/community/:roomId'], requireAuth, requireAdmin, (req, res) =>
   adminCommunityController.deleteCommunityRoom(req, res)
 );

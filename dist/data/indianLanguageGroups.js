@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.INDIAN_LANGUAGE_GROUP_ORDER = exports.INDIAN_LANGUAGE_GROUPS = void 0;
+exports.INDIAN_LANGUAGE_COMMUNITY_ORDER = exports.INDIAN_LANGUAGE_COMMUNITY_ROOMS = exports.INDIAN_LANGUAGE_GROUP_ORDER = exports.INDIAN_LANGUAGE_GROUPS = void 0;
 const DEFAULT_RULES = 'Please chat respectfully in this language community. No spam or abuse.';
 exports.INDIAN_LANGUAGE_GROUPS = [
     {
@@ -258,3 +258,25 @@ exports.INDIAN_LANGUAGE_GROUPS = [
     },
 ];
 exports.INDIAN_LANGUAGE_GROUP_ORDER = new Map(exports.INDIAN_LANGUAGE_GROUPS.map((g, idx) => [g.id, idx]));
+exports.INDIAN_LANGUAGE_COMMUNITY_ROOMS = exports.INDIAN_LANGUAGE_GROUPS.map((g) => ({
+    roomId: `comm_${g.id}`,
+    name: `${g.name} Community`,
+    teluguTitle: g.teluguName,
+    language: g.name,
+    type: 'audio',
+    topic: g.description,
+    avatar: g.avatar,
+    isStopped: false,
+    stoppedReason: '',
+    restrictions: {
+        listenOnly: false,
+        disableVideo: false,
+        verifiedOnly: false,
+    },
+    blockedUsers: [],
+    admins: [],
+    tags: [g.name, 'Community', 'Voice'],
+    maxParticipants: 50,
+    costCoins: 0,
+}));
+exports.INDIAN_LANGUAGE_COMMUNITY_ORDER = new Map(exports.INDIAN_LANGUAGE_COMMUNITY_ROOMS.map((room, idx) => [room.roomId, idx]));

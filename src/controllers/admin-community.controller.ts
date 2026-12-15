@@ -6,6 +6,7 @@ import { CommunityRoomModel } from '../models/community-room.model';
 import { communityRoomRepository } from '../repositories/community-room.repository';
 import { communityRoomService } from '../services/community-room.service';
 import { communityRoomStoreService } from '../services/room-store.service';
+import { INDIAN_LANGUAGE_GROUPS } from '../data/indianLanguageGroups';
 import UserModel from '../models/user.model';
 import { socketManager } from '../sockets/socket.manager';
 
@@ -69,22 +70,28 @@ export class AdminCommunityController {
   }
 
   private async mapRoomsWithAdmins(dbRooms: any[]): Promise<any[]> {
-    const rawAdmins = new Set<string>();
+    const rawUserKeys = new Set<string>();
     for (const room of dbRooms) {
       if (Array.isArray(room?.admins)) {
         for (const a of room.admins) {
           const clean = String(a || '').trim();
-          if (clean) rawAdmins.add(clean);
+          if (clean) rawUserKeys.add(clean);
+        }
+      }
+      if (Array.isArray(room?.blockedUsers)) {
+        for (const b of room.blockedUsers) {
+          const clean = String(b || '').trim();
+          if (clean) rawUserKeys.add(clean);
         }
       }
     }
 
     const userLookup = new Map<string, MappedAdminUser>();
-    if (rawAdmins.size > 0) {
+    if (rawUserKeys.size > 0) {
       const objectIds: string[] = [];
       const handleRegexes: RegExp[] = [];
 
-      for (const entry of rawAdmins) {
+      for (const entry of rawUserKeys) {
         if (mongoose.Types.ObjectId.isValid(entry)) {
           objectIds.push(entry);
         } else {
@@ -125,17 +132,45 @@ export class AdminCommunityController {
     return dbRooms.map((r: any) => {
       const rId = r.roomId || r.id || String(r._id || '');
       const admins: string[] = Array.isArray(r.admins) ? r.admins.map((a: any) => String(a)) : [];
-      const seenUserIds = new Set<string>();
+      const blockedUsers: string[] = Array.isArray(r.blockedUsers)
+        ? r.blockedUsers.map((b: any) => String(b))
+        : [];
+      const seenAdminIds = new Set<string>();
       const adminUsers: MappedAdminUser[] = [];
+      const seenBlockedIds = new Set<string>();
+      const blockedUserDetails: MappedAdminUser[] = [];
 
       for (const a of admins) {
         const key = a.replace(/^@/, '').trim().toLowerCase();
         const found = userLookup.get(key);
-        if (found && !seenUserIds.has(found.id)) {
-          seenUserIds.add(found.id);
+        if (found && !seenAdminIds.has(found.id)) {
+          seenAdminIds.add(found.id);
           adminUsers.push(found);
         }
       }
+
+      for (const b of blockedUsers) {
+        const key = b.replace(/^@/, '').trim().toLowerCase();
+        const found = userLookup.get(key);
+        if (found && !seenBlockedIds.has(found.id)) {
+          seenBlockedIds.add(found.id);
+          blockedUserDetails.push(found);
+        } else if (!seenBlockedIds.has(b) && b) {
+          seenBlockedIds.add(b);
+          blockedUserDetails.push({
+            id: b,
+            name: 'User',
+            handle: b.slice(0, 12),
+            avatar: '',
+          });
+        }
+      }
+
+      const restrictions = {
+        listenOnly: Boolean(r.restrictions?.listenOnly),
+        disableVideo: Boolean(r.restrictions?.disableVideo),
+        verifiedOnly: Boolean(r.restrictions?.verifiedOnly),
+      };
 
       return {
         id: rId,
@@ -148,6 +183,9 @@ export class AdminCommunityController {
         avatar: r.avatar || '',
         isStopped: Boolean(r.isStopped),
         stoppedReason: r.stoppedReason || '',
+        restrictions,
+        blockedUsers,
+        blockedUserDetails,
         admins,
         adminUsers,
         maxParticipants: r.maxParticipants || 50,
@@ -200,7 +238,10 @@ export class AdminCommunityController {
         return;
       }
 
-      const dbRooms = await communityRoomRepository.findAll();
+      await communityRoomService.ensureDefaultCommunityRoomsSeeded();
+      const dbRooms = communityRoomService.sortCommunityRooms(
+        await communityRoomRepository.findAll()
+      );
       const rooms = await this.mapRoomsWithAdmins(dbRooms);
       res.json({ success: true, rooms });
     } catch (error: any) {
@@ -209,6 +250,32 @@ export class AdminCommunityController {
         success: false,
         rooms: [],
         error: error?.message || 'Failed to fetch community rooms',
+      });
+    }
+  }
+
+  async seedIndianLanguageRooms(_req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      if (!isDatabaseConnected()) {
+        res.status(503).json({ success: false, rooms: [], error: 'Database unavailable' });
+        return;
+      }
+
+      const { added } = await communityRoomService.ensureDefaultCommunityRoomsSeeded(true);
+      await communityRoomService.fetchCommunityRoomsWithCounts(true).catch(() => {});
+      socketManager.broadcastCommunityRooms(true).catch(() => {});
+
+      const dbRooms = communityRoomService.sortCommunityRooms(
+        await communityRoomRepository.findAll()
+      );
+      const rooms = await this.mapRoomsWithAdmins(dbRooms);
+      res.json({ success: true, added, rooms });
+    } catch (error: any) {
+      console.error('[AdminCommunityController seedIndianLanguageRooms error]:', error);
+      res.status(500).json({
+        success: false,
+        rooms: [],
+        error: error?.message || 'Failed to seed Indian language community rooms',
       });
     }
   }
@@ -232,6 +299,7 @@ export class AdminCommunityController {
         costCoins,
         tags,
         admins: rawAdmins,
+        restrictions: rawRestrictions,
       } = req.body || {};
 
       const cleanName = typeof name === 'string' ? name.trim() : '';
@@ -263,9 +331,15 @@ export class AdminCommunityController {
       const resolvedType: 'audio' | 'video' = type === 'video' ? 'video' : 'audio';
       const resolvedLanguage =
         typeof language === 'string' && language.trim() ? language.trim().slice(0, 60) : 'Telugu';
+      const matchingLanguageSeed = INDIAN_LANGUAGE_GROUPS.find(
+        (g) => g.name.toLowerCase() === resolvedLanguage.toLowerCase()
+      );
       const resolvedTopic = typeof topic === 'string' ? topic.trim().slice(0, 400) : '';
+      const rawAvatar = typeof avatar === 'string' ? avatar.trim() : '';
       const resolvedAvatar =
-        typeof avatar === 'string' && avatar.trim() ? avatar.trim() : '/mitrulu-logo.webp';
+        rawAvatar && rawAvatar !== '/mitrulu-logo.webp'
+          ? rawAvatar
+          : matchingLanguageSeed?.avatar || '/mitrulu-logo.webp';
       const resolvedMaxParticipants = parseBoundedInt(maxParticipants, 50, 2, 500);
       const resolvedCostCoins = parseBoundedInt(costCoins, 0, 0, 50000);
       const resolvedTags = normalizeTags(tags);
@@ -285,6 +359,12 @@ export class AdminCommunityController {
         }
       }
 
+      const resolvedRestrictions = {
+        listenOnly: Boolean(rawRestrictions?.listenOnly),
+        disableVideo: Boolean(rawRestrictions?.disableVideo),
+        verifiedOnly: Boolean(rawRestrictions?.verifiedOnly),
+      };
+
       const created = await communityRoomRepository.create({
         roomId: resolvedRoomId,
         name: cleanName,
@@ -295,6 +375,8 @@ export class AdminCommunityController {
         avatar: resolvedAvatar,
         isStopped: false,
         stoppedReason: '',
+        restrictions: resolvedRestrictions,
+        blockedUsers: [],
         admins: adminIds,
         tags: resolvedTags,
         maxParticipants: resolvedMaxParticipants,
@@ -378,6 +460,7 @@ export class AdminCommunityController {
         tags,
         isStopped,
         stoppedReason,
+        restrictions,
       } = req.body || {};
 
       if (!roomId || typeof roomId !== 'string') {
@@ -431,6 +514,86 @@ export class AdminCommunityController {
         ).lean();
       } else if (action === 'stop_call') {
         this.emitRoomTermination(canonicalRoomId, dbRoomId);
+      } else if (action === 'block_user') {
+        const cleanTarget = typeof targetUserId === 'string' ? targetUserId.trim() : '';
+        if (!cleanTarget) {
+          res.status(400).json({ success: false, error: 'targetUserId is required' });
+          return;
+        }
+        const targetUser = await this.resolveTargetUser(cleanTarget);
+        if (!targetUser) {
+          res.status(404).json({ success: false, error: 'Target user not found' });
+          return;
+        }
+        const targetId = String(targetUser._id);
+        const adminPullCandidates = [
+          targetId,
+          ...(targetUser.handle ? [String(targetUser.handle)] : []),
+          ...(targetUser.mitraId ? [String(targetUser.mitraId)] : []),
+        ];
+        updatedRoomDoc = await CommunityRoomModel.findByIdAndUpdate(
+          existingRoom._id,
+          {
+            $addToSet: { blockedUsers: targetId },
+            $pull: { admins: { $in: adminPullCandidates } },
+          },
+          { new: true }
+        ).lean();
+
+        if (dbRoomId && canonicalRoomId !== dbRoomId) {
+          communityRoomStoreService.registerAlias(dbRoomId, canonicalRoomId);
+        }
+        communityRoomStoreService.blockUser(canonicalRoomId, targetId);
+        const remainingParticipants = communityRoomStoreService.getSortedParticipants(canonicalRoomId);
+        const roomIds = Array.from(new Set([canonicalRoomId, dbRoomId].filter(Boolean) as string[]));
+        for (const rid of roomIds) {
+          const blockPayload = {
+            roomId: rid,
+            action: 'block',
+            targetUserId: targetId,
+            participants: remainingParticipants,
+            memberCount: remainingParticipants.length,
+          };
+          socketManager.emitToRoom(`community_${rid}`, 'community:action', blockPayload);
+          socketManager.emitToRoom(`circle_comm_${rid}`, 'community:action', blockPayload);
+          socketManager.emitToRoom(rid, 'community:action', blockPayload);
+          socketManager.emitToRoom(`community_${rid}`, 'community:participant_left', {
+            roomId: rid,
+            userId: targetId,
+            participants: remainingParticipants,
+            memberCount: remainingParticipants.length,
+          });
+          socketManager.emitToRoom(`circle_comm_${rid}`, 'community:participant_left', {
+            roomId: rid,
+            userId: targetId,
+            participants: remainingParticipants,
+            memberCount: remainingParticipants.length,
+          });
+        }
+      } else if (action === 'unblock_user') {
+        const cleanTarget = typeof targetUserId === 'string' ? targetUserId.trim() : '';
+        if (!cleanTarget) {
+          res.status(400).json({ success: false, error: 'targetUserId is required' });
+          return;
+        }
+        const pullCandidates = new Set<string>([cleanTarget, cleanTarget.replace(/^@/, '')]);
+        const targetUser = await this.resolveTargetUser(cleanTarget);
+        if (targetUser) {
+          pullCandidates.add(String(targetUser._id));
+          if (targetUser.handle) pullCandidates.add(String(targetUser.handle));
+          if (targetUser.mitraId) pullCandidates.add(String(targetUser.mitraId));
+        }
+        updatedRoomDoc = await CommunityRoomModel.findByIdAndUpdate(
+          existingRoom._id,
+          { $pull: { blockedUsers: { $in: Array.from(pullCandidates) } } },
+          { new: true }
+        ).lean();
+        if (dbRoomId && canonicalRoomId !== dbRoomId) {
+          communityRoomStoreService.registerAlias(dbRoomId, canonicalRoomId);
+        }
+        for (const candidate of pullCandidates) {
+          communityRoomStoreService.unblockUser(canonicalRoomId, candidate);
+        }
       } else {
         const updates: Record<string, any> = {};
         if (typeof name === 'string' && name.trim()) updates.name = name.trim();
@@ -456,6 +619,23 @@ export class AdminCommunityController {
         } else if (typeof stoppedReason === 'string') {
           updates.stoppedReason = stoppedReason.trim();
         }
+        if (restrictions && typeof restrictions === 'object') {
+          const prevRestrictions = existingRoom.restrictions || {};
+          updates.restrictions = {
+            listenOnly:
+              typeof restrictions.listenOnly === 'boolean'
+                ? restrictions.listenOnly
+                : Boolean(prevRestrictions.listenOnly),
+            disableVideo:
+              typeof restrictions.disableVideo === 'boolean'
+                ? restrictions.disableVideo
+                : Boolean(prevRestrictions.disableVideo),
+            verifiedOnly:
+              typeof restrictions.verifiedOnly === 'boolean'
+                ? restrictions.verifiedOnly
+                : Boolean(prevRestrictions.verifiedOnly),
+          };
+        }
 
         if (Object.keys(updates).length === 0) {
           res.status(400).json({ success: false, error: 'No valid update fields or action provided' });
@@ -470,6 +650,33 @@ export class AdminCommunityController {
 
         if (updates.isStopped === true) {
           this.emitRoomTermination(canonicalRoomId, dbRoomId);
+        } else if (updates.restrictions) {
+          if (dbRoomId && canonicalRoomId !== dbRoomId) {
+            communityRoomStoreService.registerAlias(dbRoomId, canonicalRoomId);
+          }
+          const adminsList = Array.isArray(updatedRoomDoc?.admins)
+            ? updatedRoomDoc.admins.map((a: any) => String(a))
+            : [];
+          const syncedParticipants = communityRoomStoreService.applyRestrictions(
+            canonicalRoomId,
+            adminsList,
+            updates.restrictions
+          );
+          if (syncedParticipants.length > 0) {
+            const roomIds = Array.from(new Set([canonicalRoomId, dbRoomId].filter(Boolean) as string[]));
+            for (const rid of roomIds) {
+              const syncPayload = {
+                roomId: rid,
+                action: 'sync',
+                participants: syncedParticipants,
+                memberCount: syncedParticipants.length,
+                restrictions: updates.restrictions,
+              };
+              socketManager.emitToRoom(`community_${rid}`, 'community:action', syncPayload);
+              socketManager.emitToRoom(`circle_comm_${rid}`, 'community:action', syncPayload);
+              socketManager.emitToRoom(rid, 'community:action', syncPayload);
+            }
+          }
         }
       }
 

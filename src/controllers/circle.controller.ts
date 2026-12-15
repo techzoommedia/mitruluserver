@@ -112,10 +112,13 @@ export class CircleController {
 
       const cleanRoomId = String(req.body?.roomId || '').replace(/^circle_comm_/, '').trim();
       const [dbActor, dbRoom]: [any, any] = await Promise.all([
-        UserModel.findById(decodedUserId).select('email role isAdmin name teluguName handle mitraId avatar').lean().catch(() => null),
+        UserModel.findById(decodedUserId)
+          .select('email role isAdmin isVerified name teluguName handle mitraId avatar')
+          .lean()
+          .catch(() => null),
         cleanRoomId
           ? CommunityRoomModel.findOne({ $or: [{ roomId: cleanRoomId }, { roomId: req.body?.roomId }] })
-              .select('admins')
+              .select('admins restrictions blockedUsers isStopped stoppedReason')
               .lean()
               .catch(() => null)
           : Promise.resolve(null),
@@ -127,7 +130,12 @@ export class CircleController {
         ...(req.body || {}),
         actorUserId: decodedUserId,
         isPlatformAdmin,
+        actorIsVerified: Boolean(dbActor?.isVerified),
         dbRoomAdmins: Array.isArray(dbRoom?.admins) ? dbRoom.admins : [],
+        dbRoomRestrictions: dbRoom?.restrictions || undefined,
+        dbBlockedUsers: Array.isArray(dbRoom?.blockedUsers) ? dbRoom.blockedUsers : [],
+        dbIsStopped: Boolean(dbRoom?.isStopped),
+        dbStoppedReason: dbRoom?.stoppedReason || '',
       };
       if (req.body.action === 'join' || !req.body.targetUserId) {
         if (req.body.action === 'join') {
@@ -147,6 +155,12 @@ export class CircleController {
       const result = communityRoomService.handleRoomAction(req.body);
       const { roomId, action, actorUserId, targetUserId } = req.body;
       const uid = targetUserId || actorUserId || decodedUserId;
+
+      if (action === 'block' && targetUserId && dbRoom?._id) {
+        CommunityRoomModel.findByIdAndUpdate(dbRoom._id, {
+          $addToSet: { blockedUsers: String(targetUserId).trim() },
+        }).catch(() => {});
+      }
 
       const actionPayload = {
         roomId,
@@ -371,10 +385,14 @@ export class CircleController {
       }).lean();
 
       if (communityRoom) {
-        if (communityRoom.isStopped) {
-          res.status(403).json({
-            error: communityRoom.stoppedReason || 'This room is currently paused by admin.',
-            isStopped: true,
+        let accessCheck;
+        try {
+          accessCheck = communityRoomService.assertUserCanEnterRoom(communityRoom, userId, u);
+        } catch (accessErr: any) {
+          res.status(accessErr?.statusCode || 403).json({
+            error: accessErr?.message || 'Access denied for this community room',
+            isStopped: accessErr?.isStopped,
+            isBlocked: accessErr?.isBlocked,
           });
           return;
         }
@@ -383,7 +401,14 @@ export class CircleController {
           ? effectiveRoomName
           : `circle_comm_${communityRoom.roomId}`;
 
-        const liveKitToken = await liveKitService.generateToken(userId, userName, canonicalLiveKitRoom);
+        const listenOnly = accessCheck.restrictions.listenOnly && !accessCheck.isAdmin;
+        const disableVideo = accessCheck.restrictions.disableVideo && !accessCheck.isAdmin;
+        const liveKitToken = await liveKitService.generateCommunityToken(
+          userId,
+          userName,
+          canonicalLiveKitRoom,
+          { listenOnly, disableVideo }
+        );
         res.json({
           success: true,
           token: liveKitToken,
@@ -392,6 +417,7 @@ export class CircleController {
           isCommunity: true,
           callType: communityRoom.type || 'audio',
           room: communityRoom,
+          restrictions: accessCheck.restrictions,
         });
         return;
       }

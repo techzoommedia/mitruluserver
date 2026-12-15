@@ -192,6 +192,71 @@ class CommunityRoomStoreService {
             }
         }
     }
+    syncBlockedUsers(roomId, blockedUsers = []) {
+        const rId = this.resolveRoomId(roomId);
+        const cleanBlocked = blockedUsers.map((id) => String(id).trim()).filter(Boolean);
+        const existing = this.rooms.get(rId);
+        if (!existing && cleanBlocked.length === 0)
+            return;
+        const room = existing || this.getOrCreateRoom(rId);
+        for (const uid of cleanBlocked) {
+            room.blockedUserIds.add(uid);
+            this.leave(rId, uid);
+        }
+    }
+    blockUser(roomId, userId) {
+        if (!roomId || !userId)
+            return;
+        const rId = this.resolveRoomId(roomId);
+        const room = this.getOrCreateRoom(rId);
+        room.blockedUserIds.add(String(userId).trim());
+        this.leave(rId, userId);
+    }
+    unblockUser(roomId, userId) {
+        if (!roomId || !userId)
+            return;
+        const rId = this.resolveRoomId(roomId);
+        const room = this.rooms.get(rId);
+        if (!room)
+            return;
+        room.blockedUserIds.delete(String(userId).trim());
+        if (room.participants.size === 0 && room.blockedUserIds.size === 0) {
+            this.rooms.delete(rId);
+        }
+    }
+    isUserBlocked(roomId, userId) {
+        if (!roomId || !userId)
+            return false;
+        const rId = this.resolveRoomId(roomId);
+        const room = this.rooms.get(rId);
+        return Boolean(room?.blockedUserIds.has(String(userId).trim()));
+    }
+    applyRestrictions(roomId, adminIds, restrictions) {
+        const rId = this.resolveRoomId(roomId);
+        const room = this.rooms.get(rId);
+        if (!room)
+            return [];
+        const adminSet = new Set(adminIds.map((a) => String(a).toLowerCase()));
+        for (const p of room.participants.values()) {
+            const isRoomAdmin = p.role === 'admin' || adminSet.has(String(p.id).toLowerCase());
+            if (isRoomAdmin)
+                continue;
+            if (typeof restrictions.listenOnly === 'boolean') {
+                p.isRestricted = restrictions.listenOnly;
+                if (restrictions.listenOnly) {
+                    p.isMuted = true;
+                    p.role = 'listener';
+                }
+                else if (p.role === 'listener') {
+                    p.role = 'speaker';
+                }
+            }
+            if (restrictions.disableVideo === true) {
+                p.isVideoOff = true;
+            }
+        }
+        return this.getSortedParticipants(rId);
+    }
 }
 exports.CommunityRoomStoreService = CommunityRoomStoreService;
 exports.communityRoomStoreService = new CommunityRoomStoreService();

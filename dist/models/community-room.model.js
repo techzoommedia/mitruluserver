@@ -45,6 +45,12 @@ exports.CommunityRoomSchema = new mongoose_1.Schema({
     avatar: { type: String, default: '' },
     isStopped: { type: Boolean, default: false },
     stoppedReason: { type: String, default: '' },
+    restrictions: {
+        listenOnly: { type: Boolean, default: false },
+        disableVideo: { type: Boolean, default: false },
+        verifiedOnly: { type: Boolean, default: false },
+    },
+    blockedUsers: { type: [String], default: [] },
     admins: { type: [String], default: [] },
     tags: { type: [String], default: [] },
     maxParticipants: { type: Number, default: 50 },

@@ -271,3 +271,52 @@ export const INDIAN_LANGUAGE_GROUPS: DefaultLanguageGroupSeed[] = [
 export const INDIAN_LANGUAGE_GROUP_ORDER = new Map<string, number>(
   INDIAN_LANGUAGE_GROUPS.map((g, idx) => [g.id, idx])
 );
+
+export interface DefaultCommunityRoomSeed {
+  roomId: string;
+  name: string;
+  teluguTitle: string;
+  language: string;
+  type: 'audio' | 'video';
+  topic: string;
+  avatar: string;
+  isStopped: boolean;
+  stoppedReason: string;
+  restrictions: {
+    listenOnly: boolean;
+    disableVideo: boolean;
+    verifiedOnly: boolean;
+  };
+  blockedUsers: string[];
+  admins: string[];
+  tags: string[];
+  maxParticipants: number;
+  costCoins: number;
+}
+
+export const INDIAN_LANGUAGE_COMMUNITY_ROOMS: DefaultCommunityRoomSeed[] =
+  INDIAN_LANGUAGE_GROUPS.map((g) => ({
+    roomId: `comm_${g.id}`,
+    name: `${g.name} Community`,
+    teluguTitle: g.teluguName,
+    language: g.name,
+    type: 'audio',
+    topic: g.description,
+    avatar: g.avatar,
+    isStopped: false,
+    stoppedReason: '',
+    restrictions: {
+      listenOnly: false,
+      disableVideo: false,
+      verifiedOnly: false,
+    },
+    blockedUsers: [],
+    admins: [],
+    tags: [g.name, 'Community', 'Voice'],
+    maxParticipants: 50,
+    costCoins: 0,
+  }));
+
+export const INDIAN_LANGUAGE_COMMUNITY_ORDER = new Map<string, number>(
+  INDIAN_LANGUAGE_COMMUNITY_ROOMS.map((room, idx) => [room.roomId, idx])
+);

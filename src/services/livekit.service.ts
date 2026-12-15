@@ -1,4 +1,4 @@
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HTTP_URL } from '../config/env';
 
 export class LiveKitService {
@@ -72,16 +72,24 @@ export class LiveKitService {
   /**
    * Generates a 4-hour LiveKit JWT AccessToken for community group rooms.
    */
-  async generateCommunityToken(identity: string, name: string, roomName: string): Promise<string> {
+  async generateCommunityToken(
+    identity: string,
+    name: string,
+    roomName: string,
+    options?: { listenOnly?: boolean; disableVideo?: boolean }
+  ): Promise<string> {
     const token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
       identity,
       name,
       ttl: '4h',
     });
+    const listenOnly = Boolean(options?.listenOnly);
+    const disableVideo = Boolean(options?.disableVideo);
     token.addGrant({
       roomJoin: true,
       room: roomName,
-      canPublish: true,
+      canPublish: !listenOnly,
+      ...(disableVideo && !listenOnly ? { canPublishSources: [TrackSource.MICROPHONE] } : {}),
       canSubscribe: true,
       canPublishData: true,
     });

@@ -1,9 +1,10 @@
 import { Response } from 'express';
-import { AccessToken } from 'livekit-server-sdk';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import { LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET } from '../config/env';
 import { CommunityRoomModel } from '../models/community-room.model';
 import { callSessionRepository } from '../repositories/call-session.repository';
+import { communityRoomService } from '../services/community-room.service';
+import { liveKitService } from '../services/livekit.service';
 import { userService } from '../services/user.service';
 
 export class LivekitController {
@@ -28,21 +29,37 @@ export class LivekitController {
         return;
       }
 
+      const dbUser = await userService.getUserById(authenticatedUserId).catch(() => null);
+      const identity = String(authenticatedUserId);
+      const name = String(dbUser?.name || participantName || req.user?.name || 'Mitrulu Member');
+
       // Verify user is authorized for either the community room or the 1:1 CallSession
       const stripped = cleanRoomName.replace(/^circle_comm_/, '');
       const communityRoom = await CommunityRoomModel.findOne({
         $or: [{ roomId: cleanRoomName }, { roomId: stripped }],
       })
-        .select('roomId isStopped stoppedReason')
+        .select('roomId isStopped stoppedReason admins blockedUsers restrictions maxParticipants')
         .lean();
 
+      let token: string;
       if (communityRoom) {
-        if (communityRoom.isStopped) {
-          res.status(403).json({
-            error: communityRoom.stoppedReason || 'This room is currently paused by admin.',
+        let accessCheck;
+        try {
+          accessCheck = communityRoomService.assertUserCanEnterRoom(communityRoom, identity, dbUser);
+        } catch (accessErr: any) {
+          res.status(accessErr?.statusCode || 403).json({
+            error: accessErr?.message || 'Access denied for this community room',
+            isStopped: accessErr?.isStopped,
+            isBlocked: accessErr?.isBlocked,
           });
           return;
         }
+        const listenOnly = accessCheck.restrictions.listenOnly && !accessCheck.isAdmin;
+        const disableVideo = accessCheck.restrictions.disableVideo && !accessCheck.isAdmin;
+        token = await liveKitService.generateCommunityToken(identity, name, cleanRoomName, {
+          listenOnly,
+          disableVideo,
+        });
       } else {
         const session = await callSessionRepository.findByCallOrRoom(undefined, cleanRoomName);
         if (
@@ -56,27 +73,8 @@ export class LivekitController {
           res.status(403).json({ error: 'Forbidden: Not authorized for this call room' });
           return;
         }
+        token = await liveKitService.generateToken(identity, name, cleanRoomName);
       }
-
-      const dbUser = await userService.getUserById(authenticatedUserId).catch(() => null);
-      const identity = String(authenticatedUserId);
-      const name = String(dbUser?.name || participantName || req.user?.name || 'Mitrulu Member');
-
-      const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
-        identity,
-        name,
-        ttl: '4h',
-      });
-
-      at.addGrant({
-        roomJoin: true,
-        room: cleanRoomName,
-        canPublish: true,
-        canSubscribe: true,
-        canPublishData: true,
-      });
-
-      const token = await at.toJwt();
 
       res.json({
         success: true,

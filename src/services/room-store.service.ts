@@ -111,7 +111,10 @@ export class CommunityRoomStoreService {
     }
     this.gcIdleRooms();
     const rId = this.resolveRoomId(roomId);
-    const room = this.getOrCreateRoom(rId, participant.id);
+    const room = this.getOrCreateRoom(
+      rId,
+      participant.role === 'admin' ? participant.id : undefined
+    );
     if (room.blockedUserIds.has(participant.id)) {
       return { success: false, isBlocked: true, error: 'User is blocked from this room' };
     }
@@ -217,6 +220,76 @@ export class CommunityRoomStoreService {
         this.rooms.delete(rId);
       }
     }
+  }
+
+  syncBlockedUsers(roomId: string, blockedUsers: string[] = []): void {
+    const rId = this.resolveRoomId(roomId);
+    const cleanBlocked = blockedUsers.map((id) => String(id).trim()).filter(Boolean);
+    const existing = this.rooms.get(rId);
+    if (!existing && cleanBlocked.length === 0) return;
+
+    const room = existing || this.getOrCreateRoom(rId);
+    for (const uid of cleanBlocked) {
+      room.blockedUserIds.add(uid);
+      this.leave(rId, uid);
+    }
+  }
+
+  blockUser(roomId: string, userId: string): void {
+    if (!roomId || !userId) return;
+    const rId = this.resolveRoomId(roomId);
+    const room = this.getOrCreateRoom(rId);
+    room.blockedUserIds.add(String(userId).trim());
+    this.leave(rId, userId);
+  }
+
+  unblockUser(roomId: string, userId: string): void {
+    if (!roomId || !userId) return;
+    const rId = this.resolveRoomId(roomId);
+    const room = this.rooms.get(rId);
+    if (!room) return;
+    room.blockedUserIds.delete(String(userId).trim());
+    if (room.participants.size === 0 && room.blockedUserIds.size === 0) {
+      this.rooms.delete(rId);
+    }
+  }
+
+  isUserBlocked(roomId: string, userId: string): boolean {
+    if (!roomId || !userId) return false;
+    const rId = this.resolveRoomId(roomId);
+    const room = this.rooms.get(rId);
+    return Boolean(room?.blockedUserIds.has(String(userId).trim()));
+  }
+
+  applyRestrictions(
+    roomId: string,
+    adminIds: string[],
+    restrictions: { listenOnly?: boolean; disableVideo?: boolean }
+  ): RoomParticipantState[] {
+    const rId = this.resolveRoomId(roomId);
+    const room = this.rooms.get(rId);
+    if (!room) return [];
+
+    const adminSet = new Set(adminIds.map((a) => String(a).toLowerCase()));
+    for (const p of room.participants.values()) {
+      const isRoomAdmin = p.role === 'admin' || adminSet.has(String(p.id).toLowerCase());
+      if (isRoomAdmin) continue;
+
+      if (typeof restrictions.listenOnly === 'boolean') {
+        p.isRestricted = restrictions.listenOnly;
+        if (restrictions.listenOnly) {
+          p.isMuted = true;
+          p.role = 'listener';
+        } else if (p.role === 'listener') {
+          p.role = 'speaker';
+        }
+      }
+      if (restrictions.disableVideo === true) {
+        p.isVideoOff = true;
+      }
+    }
+
+    return this.getSortedParticipants(rId);
   }
 }
 

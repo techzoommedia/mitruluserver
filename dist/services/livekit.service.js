@@ -66,16 +66,19 @@ class LiveKitService {
     /**
      * Generates a 4-hour LiveKit JWT AccessToken for community group rooms.
      */
-    async generateCommunityToken(identity, name, roomName) {
+    async generateCommunityToken(identity, name, roomName, options) {
         const token = new livekit_server_sdk_1.AccessToken(env_1.LIVEKIT_API_KEY, env_1.LIVEKIT_API_SECRET, {
             identity,
             name,
             ttl: '4h',
         });
+        const listenOnly = Boolean(options?.listenOnly);
+        const disableVideo = Boolean(options?.disableVideo);
         token.addGrant({
             roomJoin: true,
             room: roomName,
-            canPublish: true,
+            canPublish: !listenOnly,
+            ...(disableVideo && !listenOnly ? { canPublishSources: [livekit_server_sdk_1.TrackSource.MICROPHONE] } : {}),
             canSubscribe: true,
             canPublishData: true,
         });

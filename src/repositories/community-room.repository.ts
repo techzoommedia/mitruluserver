@@ -5,6 +5,8 @@ export interface ICommunityRoomRepository {
   findAll(): Promise<any[]>;
   findByRoomId(roomId: string): Promise<ICommunityRoom | null>;
   create(data: Partial<ICommunityRoom>): Promise<ICommunityRoom>;
+  insertMany?(docs: Partial<ICommunityRoom>[]): Promise<void>;
+  updateAvatarByRoomId?(roomId: string, avatar: string): Promise<void>;
 }
 
 export class CommunityRoomRepository implements ICommunityRoomRepository {
@@ -23,6 +25,19 @@ export class CommunityRoomRepository implements ICommunityRoomRepository {
 
   async create(data: Partial<ICommunityRoom>): Promise<ICommunityRoom> {
     return CommunityRoomModel.create(data);
+  }
+
+  async insertMany(docs: Partial<ICommunityRoom>[]): Promise<void> {
+    if (!docs.length) return;
+    await CommunityRoomModel.insertMany(docs, { ordered: false }).catch((err: any) => {
+      if (err?.code !== 11000 && !err?.writeErrors) {
+        throw err;
+      }
+    });
+  }
+
+  async updateAvatarByRoomId(roomId: string, avatar: string): Promise<void> {
+    await CommunityRoomModel.updateOne({ roomId }, { $set: { avatar } });
   }
 }
 

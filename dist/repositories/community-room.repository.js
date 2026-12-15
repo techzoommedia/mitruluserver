@@ -21,6 +21,18 @@ class CommunityRoomRepository {
     async create(data) {
         return community_room_model_1.CommunityRoomModel.create(data);
     }
+    async insertMany(docs) {
+        if (!docs.length)
+            return;
+        await community_room_model_1.CommunityRoomModel.insertMany(docs, { ordered: false }).catch((err) => {
+            if (err?.code !== 11000 && !err?.writeErrors) {
+                throw err;
+            }
+        });
+    }
+    async updateAvatarByRoomId(roomId, avatar) {
+        await community_room_model_1.CommunityRoomModel.updateOne({ roomId }, { $set: { avatar } });
+    }
 }
 exports.CommunityRoomRepository = CommunityRoomRepository;
 exports.communityRoomRepository = new CommunityRoomRepository();
