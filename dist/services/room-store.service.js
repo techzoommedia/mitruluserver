@@ -85,7 +85,7 @@ class CommunityRoomStoreService {
         }
         this.gcIdleRooms();
         const rId = this.resolveRoomId(roomId);
-        const room = this.getOrCreateRoom(rId, participant.id);
+        const room = this.getOrCreateRoom(rId, participant.role === 'admin' ? participant.id : undefined);
         if (room.blockedUserIds.has(participant.id)) {
             return { success: false, isBlocked: true, error: 'User is blocked from this room' };
         }
